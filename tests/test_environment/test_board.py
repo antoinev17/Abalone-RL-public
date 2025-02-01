@@ -260,9 +260,9 @@ class TestAbaloneBoard:
         
         moves = board._get_inline_moves([(2, 0), (3, 0)])
         expected_moves = [
-            [((2, 0), (3, 0)), ((3, 0), (4, 0))],  # Normal forward move
-            [((2, 0), (1, 0)), ((3, 0), (2, 0)), ((1, 0), (0, 0))]  # Push backward
-        ]
+            [((3, 0), (4, 0)), ((2, 0), (3, 0))],  # Forward move (front to back)
+            [((1, 0), (0, 0)), ((2, 0), (1, 0)), ((3, 0), (2, 0))]  # Backward push (front to back)
+        ]   
         assert (moves) == expected_moves
         
         # Test backward pushing with expelling
@@ -272,7 +272,62 @@ class TestAbaloneBoard:
         
         moves = board._get_inline_moves([(-3, 0), (-2, 0)])
         expected_moves = [
-            [((-3, 0), (-2, 0)), ((-2, 0), (-1, 0))],  # Normal forward move
-            [((-3, 0), (-4, 0)), ((-2, 0), (-3, 0)), ((-4, 0), None)]  # Push and expel backward
+            [((-2, 0), (-1, 0)), ((-3, 0), (-2, 0))],  # Normal forward move
+            [((-4, 0), None), ((-3, 0), (-4, 0)), ((-2, 0), (-3, 0))]  # Push and expel backward
         ]
-        assert moves) == expected_moves
+        assert moves == expected_moves
+
+    def test_get_valid_moves(self, empty_board):
+        """Test get_valid_moves returns correct dictionary of moves."""
+        # Setup a simple board with two black marbles and one white marble
+        board = empty_board
+        board.board[0, 0] = board.board[1, 0] = 1  # Two black marbles
+        board.board[2, 0] = 2  # One white marble
+        
+        # Get valid moves for black (player 1)
+        valid_moves = board.get_valid_moves(1)
+        
+        # Test pushing move
+        pushing_move = (((1, 0), (2, 0)), ((0, 0), (1, 0)))
+        assert pushing_move in valid_moves
+        complete_pushing = [((2, 0), (3, 0)), ((1, 0), (2, 0)), ((0, 0), (1, 0))]
+        assert valid_moves[pushing_move] == complete_pushing
+        
+        # Test single marble moves
+        single_move = (((0, 0), (-1, 0)),)
+        assert single_move in valid_moves
+        assert valid_moves[single_move] == [((0, 0), (-1, 0))]
+
+    def test_make_move(self, empty_board):
+        """Test make_move executes moves correctly."""
+        # Setup board with pushing scenario
+        board = empty_board
+        board.board[0, 0] = board.board[1, 0] = 1  # Two black marbles
+        board.board[2, 0] = 2  # One white marble
+        
+        # Test valid pushing move
+        player_move = [((1, 0), (2, 0)), ((0, 0), (1, 0))]
+        assert board.make_move(player_move, 1) == True
+        
+        # Verify board state after move
+        assert board.board[3, 0] == 2  # White marble pushed
+        assert board.board[2, 0] == 1  # Black marble moved
+        assert board.board[1, 0] == 1  # Black marble moved
+        assert board.board[0, 0] == 0  # Original position empty
+        
+        # Test expulsion scenario
+        board.board = np.zeros((9, 9))
+        board.board[2, 0] = board.board[3, 0] = 1  # Two black marbles
+        board.board[4, 0] = 2  # White marble at edge
+        
+        player_move = [((3, 0), (4, 0)), ((2, 0), (3, 0))]
+        assert board.make_move(player_move, 1) == True
+        
+        # Verify expulsion
+        assert board.board[4, 0] == 1  # Black marble at edge
+        assert board.board[3, 0] == 1  # Black marble moved
+        assert board.board[2, 0] == 0  # Original position empty
+        
+        # Test invalid move
+        invalid_move = [((0, 0), (1, 0))]  # Move from empty space
+        assert board.make_move(invalid_move, 1) == False

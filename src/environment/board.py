@@ -1,5 +1,5 @@
 import numpy as np
-from typing import Tuple, List, Optional
+from typing import Tuple, List, Optional, Dict
 
 class AbaloneBoard:
     """Represents the Abalone game board."""
@@ -53,9 +53,10 @@ class AbaloneBoard:
         
         return steps <= 4
     
-    def get_valid_moves(self, player: int) -> List[Tuple]:
-        """Get all valid moves for the current player."""
-        valid_moves = []
+    def get_valid_moves(self, player: int) -> Dict[Tuple[Tuple], List[Tuple]]:
+        """Get all valid moves for the current player.
+        Returns a dictionary mapping player moves (as tuples) to complete moves (including opponent marbles)."""
+        valid_moves = {}
         
         # 1. Find all player's marbles
         player_positions = [(x, y) for x in range(-4, 5) for y in range(-4, 5) 
@@ -63,16 +64,22 @@ class AbaloneBoard:
         
         # 2. Get single marble moves
         for pos in player_positions:
-            valid_moves.extend(self._get_single_marble_moves(pos))
+            for move in self._get_single_marble_moves(pos):
+                player_move = tuple((from_pos, to_pos) for from_pos, to_pos in move 
+                                  if self.board[from_pos[0], from_pos[1]] == player)
+                valid_moves[player_move] = move
         
         # 3. Get group moves (2-3 marbles)
         groups = self._find_marble_groups(player_positions)
         for group in groups:
-            valid_moves.extend(self._get_group_moves(group))
+            for move in self._get_group_moves(group):
+                player_move = tuple((from_pos, to_pos) for from_pos, to_pos in move 
+                                  if self.board[from_pos[0], from_pos[1]] == player)
+                valid_moves[player_move] = move
         
         return valid_moves
     
-    def _get_single_marble_moves(self, pos: Tuple[int, int]) -> List[Tuple]:
+    def _get_single_marble_moves(self, pos: Tuple[int, int]) -> List[List[Tuple]]:
         """Get valid moves for a single marble."""
         moves = []
         x, y = pos
@@ -80,7 +87,7 @@ class AbaloneBoard:
         for dx, dy in self.directions:
             new_pos = (x + dx, y + dy)
             if self.is_valid_position(new_pos) and self.board[new_pos] == 0:
-                moves.append((pos, new_pos))
+                moves.append([(pos, new_pos)])  # Wrap in list to match group moves format
         
         return moves
     
@@ -130,31 +137,29 @@ class AbaloneBoard:
     def make_move(self, move: List[Tuple], player: int) -> bool:
         """
         Attempt to make a move on the board.
-        move: List of (from_pos, to_pos) tuples representing marble movements.
-             to_pos can be None if a marble is expelled.
+        move: List of (from_pos, to_pos) tuples representing the player's marble movements only.
+             The opponent's marbles movements are handled internally.
         player: The player making the move (1 or 2)
         Returns True if the move was successful, False otherwise.
         """
-        # Create a copy of the board to make moves
-        new_board = self.board.copy()
-        
-        # First handle any expulsion (which should be the first move in pushing sequence)
-        remaining_moves = move
-        if move and move[0][1] is None:
-            new_board[move[0][0]] = 0
-            remaining_moves = move[1:]  # Remove the expulsion move
-        
-        # Verify it's a valid move
+        # Get valid moves dictionary
         valid_moves = self.get_valid_moves(player)
-        if remaining_moves not in valid_moves:
+        
+        # Convert move list to tuple for dictionary lookup
+        move_tuple = tuple(move)
+        if move_tuple not in valid_moves:
             return False
         
-        # Then execute the remaining marble movements in order
-        for from_pos, to_pos in remaining_moves:
-            new_board[to_pos] = new_board[from_pos]
-            new_board[from_pos] = 0
+        # Execute the complete move
+        complete_move = valid_moves[move_tuple]
+        new_board = self.board.copy()
+        for from_pos, to_pos in complete_move:
+            if to_pos is None:  # Expulsion
+                new_board[from_pos] = 0
+            else:
+                new_board[to_pos] = new_board[from_pos]
+                new_board[from_pos] = 0
         
-        # If all moves were successful, update the actual board
         self.board = new_board
         return True
     
@@ -207,7 +212,7 @@ class AbaloneBoard:
             if self.board[front_pos] == 0:
                 # Normal forward move (front to back)
                 move = []
-                for pos in group:
+                for pos in reversed(group):  # Reversed to go front to back
                     new_pos = (pos[0] + dx, pos[1] + dy)
                     move.append((pos, new_pos))
                 moves.append(move)
@@ -226,13 +231,13 @@ class AbaloneBoard:
                     (not self.is_valid_position(current_pos) or self.board[current_pos] == 0)):
                     move = []
                     # Move opponent marbles first (front to back)
-                    for pos in opponent_positions:
+                    for pos in reversed(opponent_positions):  # Reversed to go front to back
                         new_pos = (pos[0] + dx, pos[1] + dy)
                         if not self.is_valid_position(new_pos):
                             new_pos = None
                         move.append((pos, new_pos))
                     # Then move our marbles (front to back)
-                    for pos in group:
+                    for pos in reversed(group):  # Reversed to go front to back
                         new_pos = (pos[0] + dx, pos[1] + dy)
                         move.append((pos, new_pos))
                     moves.append(move)
@@ -243,7 +248,7 @@ class AbaloneBoard:
             if self.board[back_pos] == 0:
                 # Normal backward move (back to front)
                 move = []
-                for pos in reversed(group):
+                for pos in group:  # Already in back to front order
                     new_pos = (pos[0] - dx, pos[1] - dy)
                     move.append((pos, new_pos))
                 moves.append(move)
@@ -261,13 +266,13 @@ class AbaloneBoard:
                     (not self.is_valid_position(current_pos) or self.board[current_pos] == 0)):
                     move = []
                     # Move opponent marbles first (front to back)
-                    for pos in opponent_positions:
+                    for pos in reversed(opponent_positions):  # Reversed to go front to back
                         new_pos = (pos[0] - dx, pos[1] - dy)
                         if not self.is_valid_position(new_pos):
                             new_pos = None
                         move.append((pos, new_pos))
                     # Then move our marbles (back to front)
-                    for pos in reversed(group):
+                    for pos in group:  # Already in back to front order
                         new_pos = (pos[0] - dx, pos[1] - dy)
                         move.append((pos, new_pos))
                     moves.append(move)
