@@ -189,7 +189,8 @@ class AbaloneBoard:
     def _get_inline_moves(self, group: List[Tuple[int, int]]) -> List[List[Tuple[Tuple[int, int], Tuple[int, int]]]]:
         """Get valid inline moves for a group, including pushing moves in both directions.
         A marble pushed off the board is represented by a destination of None.
-        Returns list of moves, where each move is a list of (from_pos, to_pos) for each marble.
+        Returns list of moves, where each move is a list of (from_pos, to_pos) for each marble,
+        ordered from front to back to represent the sequence of moves needed.
         """
         moves = []
         opponent = 3 - self.board[group[0]]  # If we're 1, opponent is 2 and vice versa
@@ -204,7 +205,7 @@ class AbaloneBoard:
         front_pos = (group[-1][0] + dx, group[-1][1] + dy)
         if self.is_valid_position(front_pos):
             if self.board[front_pos] == 0:
-                # Normal forward move
+                # Normal forward move (front to back)
                 move = []
                 for pos in group:
                     new_pos = (pos[0] + dx, pos[1] + dy)
@@ -219,19 +220,20 @@ class AbaloneBoard:
                        len(opponent_positions) < 2):
                     opponent_positions.append(current_pos)
                     current_pos = (current_pos[0] + dx, current_pos[1] + dy)
-                
+                    
+                # Only allow push if we have more marbles and there's space
                 if (len(opponent_positions) < len(group) and 
                     (not self.is_valid_position(current_pos) or self.board[current_pos] == 0)):
                     move = []
-                    # Move our marbles first
-                    for pos in group:
-                        new_pos = (pos[0] + dx, pos[1] + dy)
-                        move.append((pos, new_pos))
-                    # Then move opponent marbles
+                    # Move opponent marbles first (front to back)
                     for pos in opponent_positions:
                         new_pos = (pos[0] + dx, pos[1] + dy)
                         if not self.is_valid_position(new_pos):
                             new_pos = None
+                        move.append((pos, new_pos))
+                    # Then move our marbles (front to back)
+                    for pos in group:
+                        new_pos = (pos[0] + dx, pos[1] + dy)
                         move.append((pos, new_pos))
                     moves.append(move)
         
@@ -239,9 +241,9 @@ class AbaloneBoard:
         back_pos = (group[0][0] - dx, group[0][1] - dy)
         if self.is_valid_position(back_pos):
             if self.board[back_pos] == 0:
-                # Normal backward move
+                # Normal backward move (back to front)
                 move = []
-                for pos in group:
+                for pos in reversed(group):
                     new_pos = (pos[0] - dx, pos[1] - dy)
                     move.append((pos, new_pos))
                 moves.append(move)
@@ -254,19 +256,19 @@ class AbaloneBoard:
                        len(opponent_positions) < 2):
                     opponent_positions.append(current_pos)
                     current_pos = (current_pos[0] - dx, current_pos[1] - dy)
-                
+                    
                 if (len(opponent_positions) < len(group) and 
                     (not self.is_valid_position(current_pos) or self.board[current_pos] == 0)):
                     move = []
-                    # Move our marbles first
-                    for pos in group:
-                        new_pos = (pos[0] - dx, pos[1] - dy)
-                        move.append((pos, new_pos))
-                    # Then move opponent marbles
+                    # Move opponent marbles first (front to back)
                     for pos in opponent_positions:
                         new_pos = (pos[0] - dx, pos[1] - dy)
                         if not self.is_valid_position(new_pos):
                             new_pos = None
+                        move.append((pos, new_pos))
+                    # Then move our marbles (back to front)
+                    for pos in reversed(group):
+                        new_pos = (pos[0] - dx, pos[1] - dy)
                         move.append((pos, new_pos))
                     moves.append(move)
         

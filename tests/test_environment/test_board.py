@@ -123,8 +123,8 @@ class TestAbaloneBoard:
         
         moves = empty_board._get_inline_moves([(0, 0), (1, 0)])
         expected_moves = [
-            [((0, 0), (1, 0)), ((1, 0), (2, 0))],   # Forward
-            [((0, 0), (-1, 0)), ((1, 0), (0, 0))]   # Backward
+            [((1, 0), (2, 0)), ((0, 0), (1, 0))],   # Forward (front to back)
+            [((0, 0), (-1, 0)), ((1, 0), (0, 0))]   # Backward (back to front)
         ]
         assert moves == expected_moves
         
@@ -133,8 +133,8 @@ class TestAbaloneBoard:
         empty_board.board[0, 0] = empty_board.board[1, 0] = empty_board.board[2, 0] = 1
         moves = empty_board._get_inline_moves([(0, 0), (1, 0), (2, 0)])
         expected_moves = [
-            [((0, 0), (1, 0)), ((1, 0), (2, 0)), ((2, 0), (3, 0))],   # Forward
-            [((0, 0), (-1, 0)), ((1, 0), (0, 0)), ((2, 0), (1, 0))]   # Backward
+            [((2, 0), (3, 0)), ((1, 0), (2, 0)), ((0, 0), (1, 0))],   # Forward (front to back)
+            [((0, 0), (-1, 0)), ((1, 0), (0, 0)), ((2, 0), (1, 0))]   # Backward (back to front)
         ]
         assert moves == expected_moves
 
@@ -175,7 +175,7 @@ class TestAbaloneBoard:
         assert sorted(moves) == sorted(expected_moves)
 
     def test_pushing_moves(self, empty_board):
-        """Test all pushing scenarios including expelling marbles in different directions."""
+        """Test all pushing scenarios including expelling marbles."""
         
         def setup_board():
             empty_board.board = np.zeros((9, 9))
@@ -188,8 +188,8 @@ class TestAbaloneBoard:
         
         moves = board._get_inline_moves([(0, 0), (1, 0)])
         expected_moves = [
-            [((0, 0), (1, 0)), ((1, 0), (2, 0)), ((2, 0), (3, 0))],  # Push forward
-            [((0, 0), (-1, 0)), ((1, 0), (0, 0))]  # Normal backward
+            [((2, 0), (3, 0)), ((1, 0), (2, 0)), ((0, 0), (1, 0))],  # Push forward (front to back)
+            [((0, 0), (-1, 0)), ((1, 0), (0, 0))]  # Normal backward (back to front)
         ]
         assert moves == expected_moves
         
@@ -200,8 +200,8 @@ class TestAbaloneBoard:
         
         moves = board._get_inline_moves([(2, 0), (3, 0)])
         expected_moves = [
-            [((2, 0), (3, 0)), ((3, 0), (4, 0)), ((4, 0), None)],  # Push and expel
-            [((2, 0), (1, 0)), ((3, 0), (2, 0))]  # Normal backward
+            [((4, 0), None), ((3, 0), (4, 0)), ((2, 0), (3, 0))],  # Push and expel (front to back)
+            [((2, 0), (1, 0)), ((3, 0), (2, 0))]  # Normal backward (back to front)
         ]
         assert moves == expected_moves
         
@@ -212,8 +212,8 @@ class TestAbaloneBoard:
         
         moves = board._get_inline_moves([(2, 2), (3, 3)])
         expected_moves = [
-            [((2, 2), (3, 3)), ((3, 3), (4, 4)), ((4, 4), None)],  # Push and expel
-            [((2, 2), (1, 1)), ((3, 3), (2, 2))]  # Normal backward
+            [((4, 4), None), ((3, 3), (4, 4)), ((2, 2), (3, 3))],  # Push and expel (front to back)
+            [((2, 2), (1, 1)), ((3, 3), (2, 2))]  # Normal backward (back to front)
         ]
         assert moves == expected_moves
         
@@ -224,7 +224,7 @@ class TestAbaloneBoard:
         
         moves = board._get_inline_moves([(0, 2), (0, 3)])
         expected_moves = [
-            [((0, 2), (0, 3)), ((0, 3), (0, 4)), ((0, 4), None)],  # Push and expel
+            [((0, 4), None), ((0, 3), (0, 4)), ((0, 2), (0, 3)) ],  # Push and expel
             [((0, 2), (0, 1)), ((0, 3), (0, 2))]  # Normal backward
         ]
         assert moves == expected_moves
@@ -236,9 +236,9 @@ class TestAbaloneBoard:
         
         moves = board._get_inline_moves([(0, 0), (1, 0), (2, 0)])
         expected_moves = [
-            [((0, 0), (1, 0)), ((1, 0), (2, 0)), ((2, 0), (3, 0)), 
-             ((3, 0), (4, 0)), ((4, 0), None)],  # Push two marbles with one expelled
-            [((0, 0), (-1, 0)), ((1, 0), (0, 0)), ((2, 0), (1, 0))]  # Normal backward
+            [((4, 0), None), ((3, 0), (4, 0)), ((2, 0), (3, 0)), 
+             ((1, 0), (2, 0)), ((0, 0), (1, 0))],  # Push and expel (front to back)
+            [((0, 0), (-1, 0)), ((1, 0), (0, 0)), ((2, 0), (1, 0))]  # Normal backward (back to front)
         ]
         assert moves == expected_moves
         
@@ -251,7 +251,7 @@ class TestAbaloneBoard:
         expected_moves = [
             [((0, 0), (-1, 0)), ((1, 0), (0, 0))]  # Only backward move possible
         ]
-        assert sorted(moves) == sorted(expected_moves)
+        assert moves == expected_moves
         
         # Test backward pushing
         board = setup_board()
@@ -263,7 +263,7 @@ class TestAbaloneBoard:
             [((2, 0), (3, 0)), ((3, 0), (4, 0))],  # Normal forward move
             [((2, 0), (1, 0)), ((3, 0), (2, 0)), ((1, 0), (0, 0))]  # Push backward
         ]
-        assert sorted(moves) == sorted(expected_moves)
+        assert (moves) == expected_moves
         
         # Test backward pushing with expelling
         board = setup_board()
@@ -275,4 +275,4 @@ class TestAbaloneBoard:
             [((-3, 0), (-2, 0)), ((-2, 0), (-1, 0))],  # Normal forward move
             [((-3, 0), (-4, 0)), ((-2, 0), (-3, 0)), ((-4, 0), None)]  # Push and expel backward
         ]
-        assert sorted(moves) == sorted(expected_moves) 
+        assert moves) == expected_moves
