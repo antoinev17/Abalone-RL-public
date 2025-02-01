@@ -56,17 +56,259 @@ class AbaloneBoard:
     def get_valid_moves(self, player: int) -> List[Tuple]:
         """Get all valid moves for the current player."""
         valid_moves = []
-        # Implementation needed: generate all valid moves
+        
+        # 1. Find all player's marbles
+        player_positions = [(x, y) for x in range(-4, 5) for y in range(-4, 5) 
+                           if self.is_valid_position((x, y)) and self.board[x, y] == player]
+        
+        # 2. Get single marble moves
+        for pos in player_positions:
+            valid_moves.extend(self._get_single_marble_moves(pos))
+        
+        # 3. Get group moves (2-3 marbles)
+        groups = self._find_marble_groups(player_positions)
+        for group in groups:
+            valid_moves.extend(self._get_group_moves(group))
+        
         return valid_moves
     
-    def make_move(self, move: Tuple, player: int) -> bool:
+    def _get_single_marble_moves(self, pos: Tuple[int, int]) -> List[Tuple]:
+        """Get valid moves for a single marble."""
+        moves = []
+        x, y = pos
+        
+        for dx, dy in self.directions:
+            new_pos = (x + dx, y + dy)
+            if self.is_valid_position(new_pos) and self.board[new_pos] == 0:
+                moves.append((pos, new_pos))
+        
+        return moves
+    
+    def _find_marble_groups(self, positions: List[Tuple[int, int]]) -> List[List[Tuple[int, int]]]:
+        """Find all valid groups of 2-3 marbles."""
+        groups = []
+        positive_directions = [
+            (1, 0),    # right
+            (1, 1),    # top-right
+            (0, 1),    # top-left
+        ]
+        
+        # Sort positions to ensure consistent ordering
+        positions = sorted(positions)
+        
+        for pos in positions:
+            for dx, dy in positive_directions:
+                group = [pos]
+                next_pos = (pos[0] + dx, pos[1] + dy)
+                
+                # Check for 2-marble group
+                if next_pos in positions:
+                    group.append(next_pos)
+                    groups.append(group[:])  # Add the 2-marble group
+                    
+                    # Check for 3-marble group
+                    next_next_pos = (next_pos[0] + dx, next_pos[1] + dy)
+                    if next_next_pos in positions:
+                        group.append(next_next_pos)
+                        groups.append(group[:])  # Add the 3-marble group
+        
+        return groups
+    
+    def _get_group_moves(self, group: List[Tuple[int, int]]) -> List[Tuple]:
+        """Get valid moves for a group of marbles."""
+        moves = []
+        
+        # Get inline moves
+        if self._is_inline_group(group):
+            moves.extend(self._get_inline_moves(group))
+        
+        # Get broadside moves
+        moves.extend(self._get_broadside_moves(group))
+        
+        return moves
+    
+    def make_move(self, move: List[Tuple], player: int) -> bool:
         """
         Attempt to make a move on the board.
+        move: List of (from_pos, to_pos) tuples representing marble movements.
+             to_pos can be None if a marble is expelled.
+        player: The player making the move (1 or 2)
         Returns True if the move was successful, False otherwise.
         """
-        # Implementation needed: execute the move
-        pass
+        # Create a copy of the board to make moves
+        new_board = self.board.copy()
+        
+        # First handle any expulsion (which should be the first move in pushing sequence)
+        remaining_moves = move
+        if move and move[0][1] is None:
+            new_board[move[0][0]] = 0
+            remaining_moves = move[1:]  # Remove the expulsion move
+        
+        # Verify it's a valid move
+        valid_moves = self.get_valid_moves(player)
+        if remaining_moves not in valid_moves:
+            return False
+        
+        # Then execute the remaining marble movements in order
+        for from_pos, to_pos in remaining_moves:
+            new_board[to_pos] = new_board[from_pos]
+            new_board[from_pos] = 0
+        
+        # If all moves were successful, update the actual board
+        self.board = new_board
+        return True
     
     def get_state(self) -> np.ndarray:
         """Return the current board state."""
         return self.board.copy()
+
+    def _is_inline_group(self, group: List[Tuple[int, int]]) -> bool:
+        """Check if a group of marbles forms a straight line with no gaps."""
+        if len(group) <= 1:
+            return False
+        
+        # Get the direction from first to second marble
+        x0, y0 = group[0]
+        x1, y1 = group[1]
+        dx = x1 - x0
+        dy = y1 - y0
+        
+        # Check if marbles are adjacent (no gaps)
+        if abs(dx) > 1 or abs(dy) > 1:
+            return False
+        
+        # Check if all subsequent marbles follow the same direction and are adjacent
+        for i in range(2, len(group)):
+            xi, yi = group[i]
+            xi_1, yi_1 = group[i-1]  # Previous marble
+            if xi - xi_1 != dx or yi - yi_1 != dy:  # Check direction
+                return False
+            
+        return True
+
+    def _get_inline_moves(self, group: List[Tuple[int, int]]) -> List[List[Tuple[Tuple[int, int], Tuple[int, int]]]]:
+        """Get valid inline moves for a group, including pushing moves in both directions.
+        A marble pushed off the board is represented by a destination of None.
+        Returns list of moves, where each move is a list of (from_pos, to_pos) for each marble.
+        """
+        moves = []
+        opponent = 3 - self.board[group[0]]  # If we're 1, opponent is 2 and vice versa
+        
+        # Get the direction from first to second marble
+        x0, y0 = group[0]
+        x1, y1 = group[1]
+        dx = x1 - x0
+        dy = y1 - y0
+        
+        # Forward move
+        front_pos = (group[-1][0] + dx, group[-1][1] + dy)
+        if self.is_valid_position(front_pos):
+            if self.board[front_pos] == 0:
+                # Normal forward move
+                move = []
+                for pos in group:
+                    new_pos = (pos[0] + dx, pos[1] + dy)
+                    move.append((pos, new_pos))
+                moves.append(move)
+            elif self.board[front_pos] == opponent:
+                # Try pushing opponent marbles
+                opponent_positions = []
+                current_pos = front_pos
+                while (self.is_valid_position(current_pos) and 
+                       self.board[current_pos] == opponent and 
+                       len(opponent_positions) < 2):
+                    opponent_positions.append(current_pos)
+                    current_pos = (current_pos[0] + dx, current_pos[1] + dy)
+                
+                if (len(opponent_positions) < len(group) and 
+                    (not self.is_valid_position(current_pos) or self.board[current_pos] == 0)):
+                    move = []
+                    # Move our marbles first
+                    for pos in group:
+                        new_pos = (pos[0] + dx, pos[1] + dy)
+                        move.append((pos, new_pos))
+                    # Then move opponent marbles
+                    for pos in opponent_positions:
+                        new_pos = (pos[0] + dx, pos[1] + dy)
+                        if not self.is_valid_position(new_pos):
+                            new_pos = None
+                        move.append((pos, new_pos))
+                    moves.append(move)
+        
+        # Backward move
+        back_pos = (group[0][0] - dx, group[0][1] - dy)
+        if self.is_valid_position(back_pos):
+            if self.board[back_pos] == 0:
+                # Normal backward move
+                move = []
+                for pos in group:
+                    new_pos = (pos[0] - dx, pos[1] - dy)
+                    move.append((pos, new_pos))
+                moves.append(move)
+            elif self.board[back_pos] == opponent:
+                # Try pushing opponent marbles backward
+                opponent_positions = []
+                current_pos = back_pos
+                while (self.is_valid_position(current_pos) and 
+                       self.board[current_pos] == opponent and 
+                       len(opponent_positions) < 2):
+                    opponent_positions.append(current_pos)
+                    current_pos = (current_pos[0] - dx, current_pos[1] - dy)
+                
+                if (len(opponent_positions) < len(group) and 
+                    (not self.is_valid_position(current_pos) or self.board[current_pos] == 0)):
+                    move = []
+                    # Move our marbles first
+                    for pos in group:
+                        new_pos = (pos[0] - dx, pos[1] - dy)
+                        move.append((pos, new_pos))
+                    # Then move opponent marbles
+                    for pos in opponent_positions:
+                        new_pos = (pos[0] - dx, pos[1] - dy)
+                        if not self.is_valid_position(new_pos):
+                            new_pos = None
+                        move.append((pos, new_pos))
+                    moves.append(move)
+        
+        return moves
+
+    def _get_broadside_moves(self, group: List[Tuple[int, int]]) -> List[List[Tuple[Tuple[int, int], Tuple[int, int]]]]:
+        """Get valid broadside moves for a group.
+        Returns list of moves, where each move is a list of (from_pos, to_pos) for each marble.
+        """
+        moves = []
+        
+        # Get the direction from first to second marble
+        x0, y0 = group[0]
+        x1, y1 = group[1]
+        line_dx = x1 - x0
+        line_dy = y1 - y0
+        
+        # Get perpendicular directions
+        if line_dx == 0:  # top-left diagonal axis
+            perp_dirs = [(1,0), (-1,0),     # right/left
+                        (1,1), (-1,-1)]      # top-right/bottom-left
+        elif line_dy == 0:  # horizontal axis
+            perp_dirs = [(0,1), (0,-1),     # top-left/bottom-right
+                        (1,1), (-1,-1)]      # top-right/bottom-left
+        else:  # top-right diagonal axis
+            perp_dirs = [(1,0), (-1,0),     # right/left
+                        (0,1), (0,-1)]       # top-left/bottom-right
+        
+        # Try moving the whole group in each perpendicular direction
+        for dx, dy in perp_dirs:
+            valid = True
+            move = []
+            
+            # Check if all new positions are valid and empty
+            for pos in group:
+                new_pos = (pos[0] + dx, pos[1] + dy)
+                if not self.is_valid_position(new_pos) or self.board[new_pos] != 0:
+                    valid = False
+                    break
+                move.append((pos, new_pos))
+            
+            if valid:
+                moves.append(move)
+        
+        return moves
