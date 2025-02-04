@@ -1,6 +1,7 @@
 import numpy as np
 from typing import Tuple, List, Optional, Dict
-from ..utils.visualization import visualize_board
+from utils.visualization import visualize_board
+
 
 class AbaloneBoard:
     """Represents the Abalone game board."""
@@ -452,6 +453,7 @@ class AbaloneBoard:
     def _get_broadside_moves(self, group: List[Tuple[int, int]]) -> List[List[Tuple[Tuple[int, int], Tuple[int, int]]]]:
         """Get valid broadside moves for a group.
         Returns list of moves, where each move is a list of (from_pos, to_pos) for each marble.
+        Warning: the marbles position must be provide from left to right (horizontal axis) or bottom to top (top-right or top-left axis).
         """
         moves = []
         
