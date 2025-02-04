@@ -1,5 +1,6 @@
 import numpy as np
 from typing import Tuple, List, Optional, Dict
+from ..utils.visualization import visualize_board
 
 class AbaloneBoard:
     """Represents the Abalone game board."""
@@ -492,3 +493,7 @@ class AbaloneBoard:
     def empty_board(self) -> None:
         """Reset the board to empty state (all zeros)."""
         self._board = np.zeros((self.size, self.size), dtype=np.int8)
+
+    def __str__(self) -> str:
+        """String representation of the board."""
+        return visualize_board(self)
