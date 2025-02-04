@@ -331,3 +331,140 @@ class TestAbaloneBoard:
         # Test invalid move
         invalid_move = [((0, 0), (1, 0))]  # Move from empty space
         assert board.make_move(invalid_move, 1) == False
+
+    def test_coordinate_conversion(self, empty_board):
+        """Test coordinate to index conversion formula."""
+        # Test all valid positions
+        for x in range(-4, 5):
+            for y in range(-4, 5):
+                if empty_board.is_valid_position((x, y)):
+                    # Convert to index and back
+                    idx = empty_board._coord_to_index((x, y))
+                    coord = empty_board._index_to_coord(idx)
+                    
+                    # Verify conversions
+                    assert 0 <= idx < 61
+                    assert coord == (x, y)
+        
+        # Test specific positions
+        test_cases = [
+            ((0, 4), 0),    # Top center
+            ((4, 4), 4),    # Top right
+            ((0, 0), 30),   # Center
+            ((-4, -4), 56), # Bottom left
+            ((0, -4), 60)   # Bottom center
+        ]
+        
+        for coord, expected_idx in test_cases:
+            assert empty_board._coord_to_index(coord) == expected_idx
+            assert empty_board._index_to_coord(expected_idx) == coord
+
+    def test_state_representation(self, empty_board):
+        """Test the channel-based state representation."""
+        # Test empty board
+        state = empty_board.get_state()
+        assert state.shape == (3, 61)
+        assert np.all(state[0] == 1)  # All positions empty
+        assert np.all(state[1:] == 0)  # No marbles
+        
+        # Test initial board setup
+        board = empty_board
+        board.initialize_board()
+        state = board.get_state()
+        
+        # Check channel shapes
+        assert state.shape == (3, 61)
+        assert state.dtype == np.int8
+        
+        # Count marbles
+        assert np.sum(state[1]) == 14  # 14 black marbles
+        assert np.sum(state[2]) == 14  # 14 white marbles
+        
+        # Test mutual exclusivity
+        assert not np.any(np.logical_and(state[0], state[1]))  # Empty vs Black
+        assert not np.any(np.logical_and(state[0], state[2]))  # Empty vs White
+        assert not np.any(np.logical_and(state[1], state[2]))  # Black vs White
+        
+        # Test specific positions
+        center_idx = board._coord_to_index((0, 0))
+        assert state[0, center_idx] == 1  # Center should be empty
+        
+        top_right_idx = board._coord_to_index((4, 4))
+        assert state[2, top_right_idx] == 1  # Should be white marble
+        
+        bottom_left_idx = board._coord_to_index((-4, -4))
+        assert state[1, bottom_left_idx] == 1  # Should be black marble
+
+    def test_coordinate_mapping(self, empty_board):
+        """Test the coordinate to index mapping."""
+        # Test some key positions
+        assert empty_board._coord_to_index((0, 0)) == 30  # Center
+        assert empty_board._coord_to_index((4, 4)) == 4   # Top-right corner
+        assert empty_board._coord_to_index((-4, -4)) == 56  # Bottom-left corner
+        
+        # Test that all valid positions have unique indices
+        indices = set()
+        for x in range(-4, 5):
+            for y in range(-4, 5):
+                if empty_board.is_valid_position((x, y)):
+                    idx = empty_board._coord_to_index((x, y))
+                    assert idx not in indices  # Each position should map to unique index
+                    indices.add(idx)
+        
+        # Test total number of valid positions
+        assert len(indices) == 61
+
+    def test_state_representation_accuracy(self, empty_board):
+        """Test that the state representation accurately reflects the board state."""
+        # Setup a specific board configuration
+        empty_board.empty_board()
+        
+        # Place some marbles in specific positions
+        test_positions = {
+            (0, 0): 1,    # Black in center
+            (1, 0): 2,    # White to the right
+            (-1, 0): 1,   # Black to the left
+            (0, 1): 2,    # White top-left
+            (0, -1): 1,   # Black bottom-right
+            (4, 4): 2,    # White in top-right corner
+            (-4, -4): 1,  # Black in bottom-left corner
+        }
+        
+        for pos, value in test_positions.items():
+            empty_board.board[pos] = value
+            
+        # Get the state representation
+        state = empty_board.get_state()
+        
+        # Verify state shape and type
+        assert state.shape == (3, 61)
+        assert state.dtype == np.int8
+        
+        # Check each position in the state
+        for y in range(4, -5, -1):
+            for x in range(-4, 5):
+                if empty_board.is_valid_position((x, y)):
+                    idx = empty_board._coord_to_index((x, y))
+                    value = empty_board.board[x, y]
+                    
+                    # Check that exactly one channel is 1 at each position
+                    assert sum(state[:, idx]) == 1, f"Position ({x}, {y}) should have exactly one 1 across channels"
+                    
+                    if value == 0:
+                        assert state[0, idx] == 1, f"Empty position ({x}, {y}) should be 1 in channel 0"
+                        assert state[1, idx] == 0, f"Empty position ({x}, {y}) should be 0 in channel 1"
+                        assert state[2, idx] == 0, f"Empty position ({x}, {y}) should be 0 in channel 2"
+                    elif value == 1:
+                        assert state[0, idx] == 0, f"Black marble at ({x}, {y}) should be 0 in channel 0"
+                        assert state[1, idx] == 1, f"Black marble at ({x}, {y}) should be 1 in channel 1"
+                        assert state[2, idx] == 0, f"Black marble at ({x}, {y}) should be 0 in channel 2"
+                    else:  # value == 2
+                        assert state[0, idx] == 0, f"White marble at ({x}, {y}) should be 0 in channel 0"
+                        assert state[1, idx] == 0, f"White marble at ({x}, {y}) should be 0 in channel 1"
+                        assert state[2, idx] == 1, f"White marble at ({x}, {y}) should be 1 in channel 2"
+        
+        # Verify specific test positions
+        for pos, value in test_positions.items():
+            idx = empty_board._coord_to_index(pos)
+            channel = value if value < 2 else 2  # Map value 2 to channel 2
+            assert state[channel, idx] == 1, f"Marble at {pos} should be 1 in channel {channel}"

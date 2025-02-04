@@ -15,11 +15,12 @@ class AbaloneEnv(gym.Env):
         total_moves = self._calculate_total_moves(config.environment.board_size)
         self.action_space = spaces.Discrete(total_moves)
         
+        # Update observation space for channel-based representation
         self.observation_space = spaces.Box(
-            low=-1,
+            low=0,
             high=1,
-            shape=(config.environment.board_size, config.environment.board_size),
-            dtype=np.float32
+            shape=(3, 61),  # 3 channels, 61 valid positions
+            dtype=np.int8
         )
         
         self.current_player = 1  # 1 for black, 2 for white
@@ -62,7 +63,7 @@ class AbaloneEnv(gym.Env):
     
     def _get_observation(self):
         """Convert board state to observation."""
-        return self.board.get_state().astype(np.float32)
+        return self.board.get_state()
     
     def _action_to_move(self, action):
         """Convert action index to actual move coordinates.
@@ -174,8 +175,8 @@ class AbaloneEnv(gym.Env):
     def _check_win(self):
         """Check if the game is over."""
         # Count marbles for each player
-        black_count = np.sum(self.board.get_state() == 1)
-        white_count = np.sum(self.board.get_state() == 2)
+        black_count = np.sum(self.board.get_state()[1])
+        white_count = np.sum(self.board.get_state()[2])
         
         # Game ends if either player loses 6 marbles
         return black_count <= 8 or white_count <= 8
