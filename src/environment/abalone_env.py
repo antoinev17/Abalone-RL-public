@@ -92,7 +92,7 @@ class AbaloneEnv(gym.Env):
         
         # Convert linear position index (0-60) to axial coordinates
         hex_position = action % 61
-        start_pos = self._hex_index_to_coordinates(hex_position)
+        start_pos = self.board._index_to_coord(hex_position)
         
         # Main direction (movement direction)
         direction = directions[direction_idx]
@@ -138,40 +138,7 @@ class AbaloneEnv(gym.Env):
             move.append((pos, to_pos))
         
         return move
-    
-    def _hex_index_to_coordinates(self, index):
-        """Convert a linear index (0-60) to axial coordinates.
-        The board uses axial coordinates where:
-        - (0,0) is the center
-        - First coordinate (q) increases to the right
-        - Second coordinate (r) increases to the top-left
-        - All valid positions are within 4 steps of center
-        """
-        # Map of valid positions in reading order (left-to-right, top-to-bottom)
-        # Pre-calculated list of valid coordinates within 4 steps of center
-        valid_positions = [
-            # Row 0 (top)
-            (0,4), (1,4), (2,4), (3,4), (4,4),
-            # Row 1
-            (-1,3), (0,3), (1,3), (2,3), (3,3), (4,3),
-            # Row 2
-            (-2,2), (-1,2), (0,2), (1,2), (2,2), (3,2), (4,2),
-            # Row 3
-            (-3,1), (-2,1), (-1,1), (0,1), (1,1), (2,1), (3,1), (4,1),
-            # Row 4 (middle)
-            (-4,0), (-3,0), (-2,0), (-1,0), (0,0), (1,0), (2,0), (3,0), (4,0),
-            # Row 5
-            (-4,-1), (-3,-1), (-2,-1), (-1,-1), (0,-1), (1,-1), (2,-1), (3,-1),
-            # Row 6
-            (-4,-2), (-3,-2), (-2,-2), (-1,-2), (0,-2), (1,-2), (2,-2),
-            # Row 7
-            (-4,-3), (-3,-3), (-2,-3), (-1,-3), (0,-3), (1,-3),
-            # Row 8 (bottom)
-            (-4,-4), (-3,-4), (-2,-4), (-1,-4), (0,-4)
-        ]
-        
-        return valid_positions[index]
-    
+       
     def _check_win(self):
         """Check if the game is over."""
         # Count marbles for each player
