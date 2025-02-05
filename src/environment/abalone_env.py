@@ -52,14 +52,17 @@ class AbaloneEnv(gym.Env):
         if not valid_move:
             return self._get_observation(), -10, True, False, {"invalid_move": True}
         
-        # Check for win condition
-        done = self._check_win()
+        # Check for win condition and get winner
+        done, winner = self._check_win()
         reward = self._calculate_reward(done)
+        
+        # Create info dictionary with winner if game is done
+        info = {"winner": winner} if done else {}
         
         # Switch players (1 -> 2, 2 -> 1)
         self.current_player = 3 - self.current_player
         
-        return self._get_observation(), reward, done, False, {}
+        return self._get_observation(), reward, done, False, info
     
     def _get_observation(self):
         """Convert board state to observation."""
@@ -67,68 +70,85 @@ class AbaloneEnv(gym.Env):
     
     def _action_to_move(self, action):
         """Convert action index to actual move coordinates.
-        Returns a list of (from_pos, to_pos) tuples representing the marble movements,
-        ordered from front to back for the movement direction."""
+        
+        Action encoding matches how get_valid_moves generates moves:
+        - position (0-60): reference position of the group
+        - size (0-2): number of marbles - 1 (1-3 marbles)
+        - direction_idx (0-5): movement direction
+        - move_type (0-2): 
+          0: inline (marbles aligned with movement)
+          1,2: broadside arrangements
+        
+        For size=1:
+        - Only move_type=0 is valid (single marble move)
+        - Simply moves in the specified direction
+        
+        For size>1:
+        - move_type=0: marbles aligned in movement direction (inline)
+        - move_type=1,2: marbles arranged perpendicular (broadside)
+          The move_type determines which perpendicular arrangement
+        """
         directions = [
             (1, 0),    # right
             (-1, 0),   # left
-            (0, 1),    # top-left
-            (0, -1),   # bottom-right
-            (1, 1),    # top-right
-            (-1, -1)   # bottom-left
+            (0, 1),    # up-left
+            (0, -1),   # down-right
+            (1, 1),    # up-right
+            (-1, -1)   # down-left
         ]
         
-        # First, determine move type: 0=inline, 1=first broadside orientation, 2=second broadside orientation
+        # Decode action
         move_type = action % 3
         action = action // 3
-        
-        # Then get direction (movement direction)
         direction_idx = action % 6
         action = action // 6
-        
-        # Get group size (1-3 marbles)
-        group_size = (action % 3) + 1
+        group_size = (action % 3) + 1  # 1-3 marbles
         action = action // 3
-        
-        # Convert linear position index (0-60) to axial coordinates
         hex_position = action % 61
         start_pos = self.board._index_to_coord(hex_position)
         
-        # Main direction (movement direction)
         direction = directions[direction_idx]
-        
-        # Calculate the positions of all marbles in the group
         marble_positions = []
-        if move_type > 0:  # broadside move
-            # For each movement direction, there are two possible perpendicular lines
-            broadside_options = {
-                0: [(0, 1), (1, 1)],    # right -> [top-left, top-right]
-                1: [(0, 1), (-1, -1)],  # left -> [top-left, bottom-left]
-                2: [(1, 0), (1, 1)],    # top-left -> [right, top-right]
-                3: [(1, 0), (-1, -1)],  # bottom-right -> [right, bottom-left]
-                4: [(1, 0), (0, 1)],    # top-right -> [right, top-left]
-                5: [(1, 0), (0, 1)]     # bottom-left -> [right, top-left]
-            }
-            line_direction = broadside_options[direction_idx][move_type-1]
-            
-            # For broadside moves, we order marbles consistently from one end to the other
-            for i in range(group_size):
-                pos = (
-                    start_pos[0] + i * line_direction[0],
-                    start_pos[1] + i * line_direction[1]
-                )
-                marble_positions.append(pos)
-        else:  # inline move
-            # For inline moves, start_pos is the front marble
-            # Add positions from front to back
-            for i in range(group_size):
-                pos = (
-                    start_pos[0] - i * direction[0],  # Go backwards from front position
-                    start_pos[1] - i * direction[1]
-                )
-                marble_positions.append(pos)
         
-        # Calculate destination positions, maintaining the order
+        if group_size == 1:  # Single marble
+            if move_type != 0:
+                return []  # Invalid move
+            marble_positions = [start_pos]
+        
+        else:  # Group of 2-3 marbles
+            if move_type == 0:  # Inline move
+                # Marbles aligned in movement direction
+                for i in range(group_size):
+                    pos = (
+                        start_pos[0] - i * direction[0],
+                        start_pos[1] - i * direction[1]
+                    )
+                    marble_positions.append(pos)
+                
+            else:  # Broadside move
+                # Get perpendicular directions based on movement direction
+                if direction_idx in [0, 1]:  # moving right/left
+                    perp1 = (0, 1)   # up-left
+                    perp2 = (1, 1)   # up-right
+                elif direction_idx in [2, 3]:  # moving up-left/down-right
+                    perp1 = (1, 0)   # right
+                    perp2 = (1, 1)   # up-right
+                else:  # moving up-right/down-left
+                    perp1 = (1, 0)   # right
+                    perp2 = (0, 1)   # up-left
+                
+                # Choose perpendicular direction based on move_type
+                perp_dir = perp1 if move_type == 1 else perp2
+                
+                # Generate positions perpendicular to movement
+                for i in range(group_size):
+                    pos = (
+                        start_pos[0] + i * perp_dir[0],
+                        start_pos[1] + i * perp_dir[1]
+                    )
+                    marble_positions.append(pos)
+        
+        # Calculate destination positions
         move = []
         for pos in marble_positions:
             to_pos = (
@@ -140,13 +160,22 @@ class AbaloneEnv(gym.Env):
         return move
        
     def _check_win(self):
-        """Check if the game is over."""
+        """Check if the game is over and determine winner.
+        
+        Returns:
+            Tuple[bool, Optional[int]]: (is_game_over, winner)
+            winner is None if game is not over, 1 for black, 2 for white
+        """
         # Count marbles for each player
         black_count = np.sum(self.board.get_state()[1])
         white_count = np.sum(self.board.get_state()[2])
         
         # Game ends if either player loses 6 marbles
-        return black_count <= 8 or white_count <= 8
+        if black_count <= 8:
+            return True, 2  # White wins
+        elif white_count <= 8:
+            return True, 1  # Black wins
+        return False, None
     
     def _calculate_reward(self, done):
         """Calculate the reward for the current state."""
