@@ -1,7 +1,8 @@
 import random
 import numpy as np
 from typing import List, Tuple, Dict
-from environment.board import AbaloneBoard
+from environment import AbaloneBoard
+from environment import AbaloneEnv
 
 class HeuristicAgent:
     """A smarter agent that uses heuristics to evaluate moves."""
@@ -17,6 +18,9 @@ class HeuristicAgent:
         
         # Position weights for board evaluation (center positions are worth more)
         self.position_weights = self._initialize_position_weights()
+        # Create an environment instance for move conversion
+        config = type('Config', (), {'environment': type('Env', (), {'board_size': 9})})()
+        self.env = AbaloneEnv(config)
         
     def _initialize_position_weights(self) -> np.ndarray:
         """Initialize weights for each position on the board.
@@ -32,14 +36,7 @@ class HeuristicAgent:
         return weights
         
     def select_action(self, board: AbaloneBoard) -> int:
-        """Select the best move based on heuristic evaluation.
-        
-        Args:
-            board: The current game board
-            
-        Returns:
-            An integer representing the best action index
-        """
+        """Select the best move based on heuristic evaluation."""
         # Get valid moves first
         valid_moves = board.get_valid_moves(self.player)
         if not valid_moves:
@@ -49,14 +46,29 @@ class HeuristicAgent:
         best_action = None
         best_score = float('-inf')
         moves_to_try = min(20, len(valid_moves))
-        sampled_moves = random.sample(list(valid_moves.keys()), moves_to_try)
+        
+        # Sample from valid_moves and keep both player moves and complete moves
+        move_pairs = random.sample(list(valid_moves.items()), moves_to_try)
         
         # Create a board copy once
         board_copy = board.board.copy()
         
-        for move in sampled_moves:
-            # Apply the move
-            board.make_move(list(move), self.player)
+        for player_move, complete_move in move_pairs:
+            # First verify that encoding and decoding preserves the move
+            encoded_action = self._encode_move(player_move)
+            decoded_move = self.env._action_to_move(encoded_action)
+            
+            # Skip this move if encoding/decoding doesn't preserve it
+            if not decoded_move or set(map(tuple, decoded_move)) != set(map(tuple, list(player_move))):
+                continue
+                
+            # Apply the complete move to see the full effect including pushed marbles
+            for from_pos, to_pos in complete_move:
+                if to_pos is None:  # Marble pushed off the board
+                    board.board[from_pos] = 0
+                else:
+                    board.board[to_pos] = board.board[from_pos]
+                    board.board[from_pos] = 0
             
             # Evaluate the resulting position
             score = self._evaluate_position(board)
@@ -67,15 +79,18 @@ class HeuristicAgent:
             # Update best move if this is better
             if score > best_score:
                 best_score = score
-                best_action = self._encode_move(move)
+                best_action = encoded_action
         
-        return best_action if best_action is not None else self._get_random_valid_action(board)
+        if best_action is None:
+            # If no valid moves were found after encoding/decoding, try random valid move
+            return self._get_random_valid_action(board)
+        return best_action
     
     def _evaluate_position(self, board: AbaloneBoard) -> float:
         """Evaluate the current board position."""
         state = board.get_state()
         
-        # 1. Material advantage (marble count difference)
+        # 1. Material advantage (marble count difference) - most important
         my_marbles = np.sum(state[self.player])
         opponent_marbles = np.sum(state[self.opponent])
         score = 15.0 * (my_marbles - opponent_marbles)
@@ -84,16 +99,21 @@ class HeuristicAgent:
         my_positions = np.where(state[self.player] == 1)[0].tolist()
         opponent_positions = np.where(state[self.opponent] == 1)[0].tolist()
         
-        # 2. Position control
+        # 2. Position control - control center
         my_position_score = sum(self.position_weights[pos] for pos in my_positions)
         opp_position_score = sum(self.position_weights[pos] for pos in opponent_positions)
         score += 3.0 * (my_position_score - opp_position_score)
         
-        # 3. Group cohesion (simplified)
+        # 3. Group cohesion - keep marbles together
         score += 3.0 * self._calculate_cohesion_fast(my_positions)
         
-        # 4. Pushing potential (simplified)
-        score += 2.0 * self._calculate_pushing_potential_fast(board, my_positions, opponent_positions)
+        # 4. Pushing potential - reward positions that can push opponent marbles
+        pushing_score = self._calculate_pushing_potential_fast(board, my_positions, opponent_positions)
+        score += 2.0 * pushing_score
+        
+        # 5. Extra reward for moves that push marbles off the board
+        if opponent_marbles < 14:  # Some marbles were pushed off
+            score += 20.0 * (14 - opponent_marbles)
         
         return score
     
@@ -163,8 +183,21 @@ class HeuristicAgent:
             # Check if it's a broadside move
             first_from, _ = move[0]
             second_from, _ = move[1]
-            if (second_from[0] - first_from[0], second_from[1] - first_from[1]) != (-dx, -dy):
-                move_type = 1  # or 2, but it doesn't matter much for our purposes
+            second_dir = (second_from[0] - first_from[0], second_from[1] - first_from[1])
+            if second_dir != (-dx, -dy):  # Not inline
+                # Determine which perpendicular direction we're using
+                if direction_idx in [0, 1]:  # moving right/left
+                    perp1, perp2 = (0, 1), (1, 1)  # up-left, up-right
+                elif direction_idx in [2, 3]:  # moving up-left/down-right
+                    perp1, perp2 = (1, 0), (1, 1)  # right, up-right
+                else:  # moving up-right/down-left
+                    perp1, perp2 = (1, 0), (0, 1)  # right, up-left
+                
+                # Set move_type based on which perpendicular direction matches
+                if second_dir == perp1:
+                    move_type = 1
+                elif second_dir == perp2:
+                    move_type = 2
         
         # Convert first position to index
         pos_index = self._coord_to_index(from_pos)
@@ -182,68 +215,19 @@ class HeuristicAgent:
         valid_moves = board.get_valid_moves(self.player)
         if not valid_moves:
             return -1
-        move = random.choice(list(valid_moves.keys()))
-        return self._encode_move(move)
-        
-    def _action_to_move(self, action: int, board: AbaloneBoard) -> List[Tuple[Tuple[int, int], Tuple[int, int]]]:
-        """Convert action index to actual move coordinates."""
-        directions = [
-            (1, 0), (-1, 0), (0, 1), (0, -1), (1, 1), (-1, -1)
-        ]
-        
-        move_type = action % 3
-        action = action // 3
-        direction_idx = action % 6
-        action = action // 6
-        group_size = (action % 3) + 1
-        action = action // 3
-        hex_position = action % 61
-        start_pos = self._index_to_coord(hex_position)
-        
-        direction = directions[direction_idx]
-        marble_positions = []
-        
-        if group_size == 1:
-            if move_type != 0:
-                return []
-            marble_positions = [start_pos]
-        else:
-            if move_type == 0:
-                for i in range(group_size):
-                    pos = (
-                        start_pos[0] - i * direction[0],
-                        start_pos[1] - i * direction[1]
-                    )
-                    marble_positions.append(pos)
-            else:
-                if direction_idx in [0, 1]:
-                    perp1 = (0, 1)
-                    perp2 = (1, 1)
-                elif direction_idx in [2, 3]:
-                    perp1 = (1, 0)
-                    perp2 = (1, 1)
-                else:
-                    perp1 = (1, 0)
-                    perp2 = (0, 1)
+            
+        # Try moves until we find one that survives encoding/decoding
+        max_attempts = 50
+        for _ in range(max_attempts):
+            player_move = random.choice(list(valid_moves.keys()))
+            encoded_action = self._encode_move(player_move)
+            decoded_move = self.env._action_to_move(encoded_action)
+            
+            # Verify the move is preserved through encoding/decoding
+            if decoded_move and set(map(tuple, decoded_move)) == set(map(tuple, list(player_move))):
+                return encoded_action
                 
-                perp_dir = perp1 if move_type == 1 else perp2
-                
-                for i in range(group_size):
-                    pos = (
-                        start_pos[0] + i * perp_dir[0],
-                        start_pos[1] + i * perp_dir[1]
-                    )
-                    marble_positions.append(pos)
-        
-        move = []
-        for pos in marble_positions:
-            to_pos = (
-                pos[0] + direction[0],
-                pos[1] + direction[1]
-            )
-            move.append((pos, to_pos))
-        
-        return move
+        return -1  # If no valid moves found after max attempts
         
     def _index_to_coord(self, index: int) -> Tuple[int, int]:
         """Convert 1D index (0-60) to board coordinates."""
