@@ -46,10 +46,22 @@ class AbaloneEnv(gym.Env):
         # Convert action index to actual move
         move = self._action_to_move(action)
         
+        # Add validation checks
+        if not move:
+            print(f"Invalid move format from action {action}")
+            return self._get_observation(), -10, True, False, {"invalid_move": True}
+            
+        # Check if the move starts with the current player's marble
+        start_pos = move[0][0]
+        if self.board.board[start_pos] != self.current_player:
+            print(f"Invalid move: Starting position {start_pos} does not contain current player's marble")
+            return self._get_observation(), -10, True, False, {"invalid_move": True}
+        
         # Try to make the move
         valid_move = self.board.make_move(move, self.current_player)
         
         if not valid_move:
+            print(f"Move {move} was rejected by board.make_move")
             return self._get_observation(), -10, True, False, {"invalid_move": True}
         
         # Check for win condition and get winner
@@ -69,25 +81,7 @@ class AbaloneEnv(gym.Env):
         return self.board.get_state()
     
     def _action_to_move(self, action):
-        """Convert action index to actual move coordinates.
-        
-        Action encoding matches how get_valid_moves generates moves:
-        - position (0-60): reference position of the group
-        - size (0-2): number of marbles - 1 (1-3 marbles)
-        - direction_idx (0-5): movement direction
-        - move_type (0-2): 
-          0: inline (marbles aligned with movement)
-          1,2: broadside arrangements
-        
-        For size=1:
-        - Only move_type=0 is valid (single marble move)
-        - Simply moves in the specified direction
-        
-        For size>1:
-        - move_type=0: marbles aligned in movement direction (inline)
-        - move_type=1,2: marbles arranged perpendicular (broadside)
-          The move_type determines which perpendicular arrangement
-        """
+        """Convert action index to actual move coordinates."""
         directions = [
             (1, 0),    # right
             (-1, 0),   # left
@@ -112,7 +106,7 @@ class AbaloneEnv(gym.Env):
         
         if group_size == 1:  # Single marble
             if move_type != 0:
-                return []  # Invalid move
+                return tuple()  # Invalid move
             marble_positions = [start_pos]
         
         else:  # Group of 2-3 marbles
@@ -128,23 +122,17 @@ class AbaloneEnv(gym.Env):
             else:  # Broadside move
                 # Get perpendicular directions based on movement direction
                 if direction_idx in [0, 1]:  # moving right/left
-                    perp1 = (0, 1)   # up-left
-                    perp2 = (1, 1)   # up-right
+                    perp = (0, 1) if move_type == 1 else (1, 1)  # up-left or up-right
                 elif direction_idx in [2, 3]:  # moving up-left/down-right
-                    perp1 = (1, 0)   # right
-                    perp2 = (1, 1)   # up-right
+                    perp = (1, 0) if move_type == 1 else (1, 1)  # right or up-right
                 else:  # moving up-right/down-left
-                    perp1 = (1, 0)   # right
-                    perp2 = (0, 1)   # up-left
+                    perp = (1, 0) if move_type == 1 else (0, 1)  # right or up-left
                 
-                # Choose perpendicular direction based on move_type
-                perp_dir = perp1 if move_type == 1 else perp2
-                
-                # Generate positions perpendicular to movement
+                # Generate positions in the perpendicular direction
                 for i in range(group_size):
                     pos = (
-                        start_pos[0] + i * perp_dir[0],
-                        start_pos[1] + i * perp_dir[1]
+                        start_pos[0] + i * perp[0],
+                        start_pos[1] + i * perp[1]
                     )
                     marble_positions.append(pos)
         
@@ -157,8 +145,8 @@ class AbaloneEnv(gym.Env):
             )
             move.append((pos, to_pos))
         
-        return move
-       
+        return tuple(move)
+    
     def _check_win(self):
         """Check if the game is over and determine winner.
         
@@ -175,10 +163,164 @@ class AbaloneEnv(gym.Env):
             return True, 2  # White wins
         elif white_count <= 8:
             return True, 1  # Black wins
+            
+        # Check if either player has no valid moves
+        black_moves = self.board.get_valid_moves(1)
+        white_moves = self.board.get_valid_moves(2)
+        
+        # Only end the game if both players have no valid moves
+        if not black_moves and not white_moves:
+            # If both players have no moves, winner is player with more marbles
+            if black_count > white_count:
+                return True, 1
+            elif white_count > black_count:
+                return True, 2
+            else:
+                return True, None  # True draw
+                
+        # Continue game if at least one player has valid moves
         return False, None
     
     def _calculate_reward(self, done):
         """Calculate the reward for the current state."""
+        # Count marbles for each player
+        black_count = np.sum(self.board.get_state()[1])
+        white_count = np.sum(self.board.get_state()[2])
+        
+        # Base reward on marble difference
+        marble_diff = black_count - white_count
+        if self.current_player == 2:  # Flip perspective for white player
+            marble_diff = -marble_diff
+            
+        # Terminal rewards
         if done:
-            return 100 if self.current_player == 1 else -100
-        return 0
+            if self._check_win()[1] == self.current_player:  # Won
+                return 100.0
+            elif self._check_win()[1] == 3 - self.current_player:  # Lost
+                return -100.0
+            else:  # Invalid move
+                return -10.0
+                
+        # Small reward for pushing off opponent marbles
+        return marble_diff * 0.1  # Scale down the intermediate rewards
+    
+    def _move_to_action(self, move):
+        """Convert a move to an action index."""
+        # Validate move is a tuple
+        if not isinstance(move, tuple):
+            raise ValueError("Move must be a tuple")
+        
+        # Validate group size
+        group_size = len(move)
+        if not (1 <= group_size <= 3):
+            raise ValueError(f"Invalid group size {group_size}")
+        
+        # Get the first position and direction from the move
+        try:
+            from_pos, to_pos = move[0]
+        except (IndexError, ValueError, TypeError):
+            raise ValueError("Invalid move format")
+        
+        # Validate all positions are within valid hexagonal board bounds
+        # and get hex_position for the first marble
+        hex_position = None
+        for i, (from_p, to_p) in enumerate(move):
+            if not self.board.is_valid_position(from_p) or not self.board.is_valid_position(to_p):
+                raise ValueError("Position out of bounds")
+            if i == 0:  # Store hex_position for the first marble
+                hex_position = self.board._coord_to_index(from_p)
+        
+        dx = to_pos[0] - from_pos[0]
+        dy = to_pos[1] - from_pos[1]
+        
+        # Validate move distance (must be adjacent)
+        if abs(dx) > 1 or abs(dy) > 1:
+            raise ValueError(f"Invalid move distance: ({dx}, {dy})")
+        
+        # Determine direction index
+        directions = [(1,0), (-1,0), (0,1), (0,-1), (1,1), (-1,-1)]
+        try:
+            direction_idx = directions.index((dx, dy))
+        except ValueError:
+            raise ValueError(f"Invalid direction ({dx}, {dy})")
+        
+        # Determine move type and validate marble arrangement
+        move_type = 0
+        if group_size > 1:
+            first_from, first_to = move[0]
+            second_from, second_to = move[1]
+            second_dir = (second_from[0] - first_from[0], second_from[1] - first_from[1])
+            
+            if second_dir == (-dx, -dy):  # Inline move
+                # For inline moves, no marble should be in front of the first marble
+                front_pos = (first_from[0] + dx, first_from[1] + dy)
+                if front_pos == second_from:
+                    raise ValueError("Invalid inline move ordering - back marble listed first")
+                
+                # Check remaining marbles are properly aligned behind the first
+                prev_pos = first_from
+                for i in range(1, group_size):
+                    curr_pos, _ = move[i]
+                    curr_dir = (curr_pos[0] - prev_pos[0], curr_pos[1] - prev_pos[1])
+                    if curr_dir != (-dx, -dy):
+                        raise ValueError("Invalid inline move ordering")
+                    prev_pos = curr_pos
+            else:  # Broadside move
+                # Get perpendicular directions based on movement direction
+                if direction_idx in [0, 1]:  # moving right/left
+                    perp1 = (0, 1)   # up-left
+                    perp2 = (1, 1)   # up-right
+                elif direction_idx in [2, 3]:  # moving up-left/down-right
+                    perp1 = (1, 0)   # right
+                    perp2 = (1, 1)   # up-right
+                else:  # moving up-right/down-left
+                    perp1 = (1, 0)   # right
+                    perp2 = (0, 1)   # up-left
+                
+                # Calculate the actual arrangement direction
+                actual_dir = second_dir
+                
+                # Validate marble adjacency
+                if abs(second_dir[0]) > 1 or abs(second_dir[1]) > 1:
+                    raise ValueError("Non-adjacent marbles in broadside arrangement")
+                
+                # Determine move_type based on actual arrangement
+                if actual_dir == perp1:
+                    move_type = 1
+                elif actual_dir == perp2:
+                    move_type = 2
+                else:
+                    raise ValueError(f"Invalid broadside arrangement direction: {actual_dir}")
+                
+                # Validate remaining marbles follow the same arrangement
+                prev_pos = first_from
+                for i in range(1, group_size):
+                    curr_pos, _ = move[i]
+                    curr_dir = (
+                        curr_pos[0] - prev_pos[0],
+                        curr_pos[1] - prev_pos[1]
+                    )
+                    if curr_dir != actual_dir:
+                        raise ValueError("Inconsistent broadside arrangement")
+                    prev_pos = curr_pos
+        
+        # Calculate final action index
+        action = (((hex_position * 3 + (group_size - 1)) * 6 + direction_idx) * 3 + move_type)
+        return action
+
+def transform_actions_to_moves(env, action_indices):
+    """Transform a list of action indices into moves using the environment's _action_to_move method."""
+    moves = []
+    for action in action_indices:
+        try:
+            move = env._action_to_move(action)
+            moves.append((action, move))
+        except Exception as e:
+            moves.append((action, f"Error: {str(e)}"))
+    return moves
+
+# Example usage
+# env = AbaloneEnv(config)  # Assuming env is already created
+# action_indices = [2574, 2461, 2436, 2451, 2725]  # Example action indices from logs
+# moves = transform_actions_to_moves(env, action_indices)
+# print(moves)  # This will print the action index and corresponding move or error
