@@ -1,6 +1,7 @@
 import pytest
 from environment.board import AbaloneBoard
 import numpy as np
+import sys
 
 class TestAbaloneBoard:
     @pytest.fixture
@@ -468,3 +469,219 @@ class TestAbaloneBoard:
             idx = empty_board._coord_to_index(pos)
             channel = value if value < 2 else 2  # Map value 2 to channel 2
             assert state[channel, idx] == 1, f"Marble at {pos} should be 1 in channel {channel}"
+
+    def test_move_generation_symmetry(self, empty_board):
+        """Test that move generation is symmetric for both players in equivalent positions."""
+        board = empty_board
+
+        def mirror_move(move_tuple):
+            """Mirror a move tuple around the center (y-axis)"""
+            return tuple(((-x, -y), (-new_x, -new_y)) for (x, y), (new_x, new_y) in move_tuple)
+        
+        def print_moves(title, moves):
+            """Print moves in a readable format"""
+            print(f"\n{title} ({len(moves)} moves):", file=sys.stderr)
+            for move in sorted(moves.keys()):
+                moves_str = " -> ".join([f"({x},{y})->({nx},{ny})" for (x,y), (nx,ny) in move])
+                print(f"  {moves_str}", file=sys.stderr)
+
+        def compare_moves(black_moves, white_moves, test_name):
+            """Compare number of moves and analyze differences"""
+            print(f"\n{'='*20} {test_name} {'='*20}", file=sys.stderr)
+            print(f"Number of moves - Black: {len(black_moves)}, White: {len(white_moves)}", file=sys.stderr)
+            
+            if len(black_moves) != len(white_moves):
+                print("\n*** Different number of moves detected! ***", file=sys.stderr)
+                
+                # Convert moves to mirrored format for comparison
+                black_move_set = {mirror_move(k) for k in black_moves.keys()}
+                white_move_set = {k for k in white_moves.keys()}
+                
+                # Find moves that are in one set but not the other
+                black_only = black_move_set - white_move_set
+                white_only = white_move_set - black_move_set
+                
+                print(f"\nNumber of unique moves - Black: {len(black_only)}, White: {len(white_only)}", file=sys.stderr)
+                
+                if black_only:
+                    print("\n*** Moves only in Black's set (after mirroring): ***", file=sys.stderr)
+                    for move in sorted(black_only):
+                        print(f"  {move}", file=sys.stderr)
+                
+                if white_only:
+                    print("\n*** Moves only in White's set: ***", file=sys.stderr)
+                    for move in sorted(white_only):
+                        print(f"  {move}", file=sys.stderr)
+                
+                return False
+            return True
+
+        # Test 1: Single marble moves
+        print("\n=== Test 1: Single Marble Moves ===", file=sys.stderr)
+        
+        # Place a black marble and get its moves
+        board.board[0, 0] = 1  # Black in center
+        black_moves = board.get_valid_moves(1)
+        print_moves("Black's moves", black_moves)
+        
+        # Clear and place a white marble in the same position
+        board.empty_board()
+        board.board[0, 0] = 2  # White in center
+        white_moves = board.get_valid_moves(2)
+        print_moves("White's moves", white_moves)
+        
+        if not compare_moves(black_moves, white_moves, "Single Marble"):
+            return
+        
+        # Test 2: Two marble inline moves
+        print("\n=== Test 2: Two Marble Inline Moves ===", file=sys.stderr)
+        
+        board.empty_board()
+        # Place two black marbles
+        board.board[0, 0] = board.board[1, 0] = 1
+        black_moves = board.get_valid_moves(1)
+        print_moves("Black's moves", black_moves)
+        
+        # Clear and place two white marbles in mirrored position
+        board.empty_board()
+        board.board[0, 0] = board.board[-1, 0] = 2
+        white_moves = board.get_valid_moves(2)
+        print_moves("White's moves", white_moves)
+        
+        if not compare_moves(black_moves, white_moves, "Two Marble Inline"):
+            return
+        
+        # Test 3: Three marble sumito (pushing with 3 marbles)
+        print("\n=== Test 3: Three Marble Sumito ===", file=sys.stderr)
+        
+        board.empty_board()
+        # Black pushing two white marbles along a diagonal
+        board.board[0, 0] = board.board[0, 1] = board.board[0, 2] = 1  # Three black marbles
+        board.board[0, 3] = board.board[0, 4] = 2  # Two white marbles
+        print("\nBoard state for Black:", file=sys.stderr)
+        print(board, file=sys.stderr)
+        black_moves = board.get_valid_moves(1)
+        print_moves("Black's moves", black_moves)
+        
+        # Clear and mirror for white (rotate 180 degrees)
+        board.empty_board()
+        board.board[0, 0] = board.board[0, -1] = board.board[0, -2] = 2  # Three white marbles
+        board.board[0, -3] = board.board[0, -4] = 1  # Two black marbles
+        print("\nBoard state for White:", file=sys.stderr)
+        print(board, file=sys.stderr)
+        white_moves = board.get_valid_moves(2)
+        print_moves("White's moves", white_moves)
+        
+        # Assert that both players have the same number of moves
+        assert len(black_moves) == len(white_moves), f"Move count mismatch - Black: {len(black_moves)}, White: {len(white_moves)}"
+        
+        if not compare_moves(black_moves, white_moves, "Three Marble Sumito"):
+            return
+        
+        # Test 4: Broadside moves
+        print("\n=== Test 4: Broadside Moves ===", file=sys.stderr)
+        
+        board.empty_board()
+        # Set up black broadside
+        board.board[0, 0] = board.board[0, 1] = board.board[0, 2] = 1
+        black_moves = board.get_valid_moves(1)
+        print_moves("Black's moves", black_moves)
+        
+        # Clear and set up white broadside in mirrored position
+        board.empty_board()
+        board.board[0, 0] = board.board[0, -1] = board.board[0, -2] = 2
+        white_moves = board.get_valid_moves(2)
+        print_moves("White's moves", white_moves)
+        
+        if not compare_moves(black_moves, white_moves, "Broadside"):
+            return
+
+    def test_get_valid_moves_detailed(self, empty_board):
+        """Test get_valid_moves in detail for different situations."""
+        board = empty_board
+
+        def print_moves_detailed(title, moves):
+            """Print moves with categorization"""
+            print(f"\n=== {title} ===", file=sys.stderr)
+            print(f"Total moves: {len(moves)}", file=sys.stderr)
+            
+            # Categorize moves
+            single_moves = []
+            inline_moves = []
+            broadside_moves = []
+            
+            for move_key in moves.keys():
+                if len(move_key) == 1:
+                    single_moves.append(move_key)
+                elif len(move_key) == 2 or len(move_key) == 3:
+                    # Check if it's a broadside move
+                    pos1, pos2 = move_key[0]
+                    new_pos1, new_pos2 = move_key[0][1], move_key[1][1]
+                    dx1, dy1 = new_pos1[0] - pos1[0], new_pos1[1] - pos1[1]
+                    dx2, dy2 = new_pos2[0] - pos2[0], new_pos2[1] - pos2[1]
+                    # A broadside move has all marbles moving in the same direction
+                    # and that direction is perpendicular to the group's orientation
+                    if dx1 == dx2 and dy1 == dy2:  # Same direction
+                        # Check if perpendicular to group orientation
+                        group_dx = pos2[0] - pos1[0]
+                        group_dy = pos2[1] - pos1[1]
+                        # Dot product should be 0 for perpendicular vectors
+                        if dx1 * group_dx + dy1 * group_dy == 0:
+                            broadside_moves.append(move_key)
+                        else:
+                            inline_moves.append(move_key)
+                    else:
+                        inline_moves.append(move_key)
+            
+            # Print categorized moves
+            print("\nSingle marble moves:", file=sys.stderr)
+            for move in sorted(single_moves):
+                print(f"  {move}", file=sys.stderr)
+            
+            print("\nInline group moves:", file=sys.stderr)
+            for move in sorted(inline_moves):
+                print(f"  {move}", file=sys.stderr)
+            
+            print("\nBroadside moves:", file=sys.stderr)
+            for move in sorted(broadside_moves):
+                print(f"  {move}", file=sys.stderr)
+            
+            print(f"\nMove counts by category:", file=sys.stderr)
+            print(f"Single marble moves: {len(single_moves)}", file=sys.stderr)
+            print(f"Inline group moves: {len(inline_moves)}", file=sys.stderr)
+            print(f"Broadside moves: {len(broadside_moves)}", file=sys.stderr)
+
+        # Test 1: Single marble
+        print("\nTest 1: Single Marble", file=sys.stderr)
+        board.empty_board()
+        board.board[0, 0] = 1
+        moves = board.get_valid_moves(1)
+        print_moves_detailed("Single Marble", moves)
+        assert len(moves) == 6, f"Single marble should have 6 moves, got {len(moves)}"
+
+        # Test 2: Two marbles inline
+        print("\nTest 2: Two Marbles Inline", file=sys.stderr)
+        board.empty_board()
+        board.board[0, 0] = board.board[1, 0] = 1
+        moves = board.get_valid_moves(1)
+        print_moves_detailed("Two Marbles Inline", moves)
+        assert len(moves) == 16, f"Two inline marbles should have 16 moves, got {len(moves)}"
+
+        # Test 3: Three marbles inline
+        print("\nTest 3: Three Marbles Inline", file=sys.stderr)
+        board.empty_board()
+        board.board[0, 0] = board.board[1, 0] = board.board[2, 0] = 1
+        moves = board.get_valid_moves(1)
+        print_moves_detailed("Three Marbles Inline", moves)
+        assert len(moves) == 30, f"Three inline marbles should have 30 moves, got {len(moves)}"
+
+        # Test 4: Three marbles with opponent marbles
+        print("\nTest 4: Three Marbles with Opponents", file=sys.stderr)
+        board.empty_board()
+        # Three black marbles in a line
+        board.board[0, 0] = board.board[0, 1] = board.board[0, 2] = 1
+        # Two white marbles to push
+        board.board[0, 3] = board.board[0, 4] = 2
+        moves = board.get_valid_moves(1)
+        print_moves_detailed("Three Marbles with Opponents", moves)
+        assert len(moves) == 28, f" Three Marbles with Opponent should have 28 moves, got {len(moves)}"

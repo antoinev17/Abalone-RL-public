@@ -202,7 +202,7 @@ class AbaloneEnv(gym.Env):
                 return -10.0
                 
         # Small reward for pushing off opponent marbles
-        return marble_diff * 0.1  # Scale down the intermediate rewards
+        return marble_diff * 1  # Scale down the intermediate rewards
     
     def _move_to_action(self, move):
         """Convert a move to an action index."""

@@ -2,8 +2,8 @@ import pytest
 import torch
 import numpy as np
 from types import SimpleNamespace
-from src.environment.abalone_env import AbaloneEnv
-from src.training.trainer import PPOTrainer
+from environment.abalone_env import AbaloneEnv
+from training.trainer import PPOTrainer
 import math
 
 def test_move_encoding_decoding():
