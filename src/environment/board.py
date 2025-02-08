@@ -330,6 +330,18 @@ def _process_group_chunk(args):
         print(f"Error in _process_group_chunk: {e}")
         return []
 
+def _process_position_chunk(args):
+    """Static method for parallel processing of position chunks."""
+    try:
+        positions, board = args
+        moves = []
+        for pos in positions:
+            moves.extend(_process_single_marble((pos, board)))
+        return moves
+    except Exception as e:
+        print(f"Error in _process_position_chunk: {e}")
+        return []
+
 class AbaloneBoard:
     """Represents the Abalone game board."""
     
@@ -486,15 +498,8 @@ class AbaloneBoard:
             board_copies = [board_array.copy() for _ in range(len(position_chunks))]
             single_marble_args = list(zip(position_chunks, board_copies))
             
-            # Process chunks of positions instead of individual positions
-            def process_position_chunk(args):
-                positions, board = args
-                moves = []
-                for pos in positions:
-                    moves.extend(_process_single_marble((pos, board)))
-                return moves
-            
-            single_moves_results = pool.map(process_position_chunk, single_marble_args)
+            # Process chunks using the global function
+            single_moves_results = pool.map(_process_position_chunk, single_marble_args)
             
             # Add single marble moves to valid_moves
             for chunk_moves in single_moves_results:
@@ -517,7 +522,7 @@ class AbaloneBoard:
                 group_chunk_args = list(zip(group_chunks, board_copies))
                 group_moves_results = pool.map(_process_group_chunk, group_chunk_args)
                 
-                # Pre-allocate set for faster lookups
+                # Add group moves to valid_moves
                 for chunk_moves in group_moves_results:
                     for player_move, complete_move in chunk_moves:
                         if complete_move:  # Skip empty moves
