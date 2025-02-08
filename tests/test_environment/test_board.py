@@ -685,3 +685,177 @@ class TestAbaloneBoard:
         moves = board.get_valid_moves(1)
         print_moves_detailed("Three Marbles with Opponents", moves)
         assert len(moves) == 28, f" Three Marbles with Opponent should have 28 moves, got {len(moves)}"
+
+    def test_diagonal_group_moves(self, empty_board):
+        """Test moves for diagonal groups of marbles to ensure symmetry between players."""
+        
+        def setup_and_test(positions, player):
+            """Helper to setup board and get moves for a player."""
+            empty_board.empty_board()  # Use empty_board() method instead of fill()
+            for pos in positions:
+                empty_board.board[pos] = player
+            return empty_board.get_valid_moves(player)
+        
+        # Test top-left diagonal group (/)
+        diagonal_positions = [(0, 0), (0, 1), (0, 2)]  # Diagonal going up-left
+        
+        # Test for black player
+        black_moves = setup_and_test(diagonal_positions, 1)
+        
+        # Test for white player with mirrored positions
+        mirrored_positions = [(0, 0), (0, -1), (0, -2)]  # Mirrored diagonal
+        white_moves = setup_and_test(mirrored_positions, 2)
+        
+        assert len(black_moves) == len(white_moves), \
+            f"Black has {len(black_moves)} moves but White has {len(white_moves)} moves for diagonal group"
+        
+        # Test top-right diagonal group (\)
+        diagonal_positions = [(0, 0), (1, 1), (2, 2)]  # Diagonal going up-right
+        
+        # Test for black player
+        black_moves = setup_and_test(diagonal_positions, 1)
+        
+        # Test for white player with mirrored positions
+        mirrored_positions = [(0, 0), (-1, -1), (-2, -2)]  # Mirrored diagonal
+        white_moves = setup_and_test(mirrored_positions, 2)
+        
+        assert len(black_moves) == len(white_moves), \
+            f"Black has {len(black_moves)} moves but White has {len(white_moves)} moves for diagonal group"
+        
+        # Test pushing scenarios with diagonal groups
+        def test_pushing(attacker_positions, defender_position, player):
+            empty_board.empty_board()
+            for pos in attacker_positions:
+                empty_board.board[pos] = player
+            empty_board.board[defender_position] = 3 - player  # Opponent piece
+            return empty_board.get_valid_moves(player)
+        
+        # Test pushing with top-left diagonal
+        attacker_positions = [(0, 0), (0, 1)]
+        defender_position = (0, 2)
+        
+        black_push_moves = test_pushing(attacker_positions, defender_position, 1)
+        
+        # Mirror positions for white
+        mirrored_attackers = [(0, 0), (0, -1)]
+        mirrored_defender = (0, -2)
+        white_push_moves = test_pushing(mirrored_attackers, mirrored_defender, 2)
+        
+        assert len(black_push_moves) == len(white_push_moves), \
+            f"Black has {len(black_push_moves)} pushing moves but White has {len(white_push_moves)} for diagonal group"
+        
+        # Test pushing with top-right diagonal
+        attacker_positions = [(0, 0), (1, 1)]
+        defender_position = (2, 2)
+        
+        black_push_moves = test_pushing(attacker_positions, defender_position, 1)
+        
+        # Mirror positions for white
+        mirrored_attackers = [(0, 0), (-1, -1)]
+        mirrored_defender = (-2, -2)
+        white_push_moves = test_pushing(mirrored_attackers, mirrored_defender, 2)
+        
+        assert len(black_push_moves) == len(white_push_moves), \
+            f"Black has {len(black_push_moves)} pushing moves but White has {len(white_push_moves)} for diagonal group"
+
+    def test_diagonal_edge_cases(self, empty_board):
+        """Test edge cases for diagonal groups near board boundaries."""
+        
+        def setup_and_test(positions, player):
+            empty_board.empty_board()  # Use empty_board() method instead of fill()
+            for pos in positions:
+                empty_board.board[pos] = player
+            return empty_board.get_valid_moves(player)
+        
+        # Test near top edge
+        top_positions = [(3, 3), (4, 4)]  # Near top-right corner
+        black_moves = setup_and_test(top_positions, 1)
+        
+        # Mirror for white (near bottom edge)
+        bottom_positions = [(-3, -3), (-4, -4)]
+        white_moves = setup_and_test(bottom_positions, 2)
+        
+        assert len(black_moves) == len(white_moves), \
+            f"Black has {len(black_moves)} moves but White has {len(white_moves)} near board edge"
+        
+        # Test diagonal groups with gaps (should not be valid groups)
+        gap_positions = [(0, 0), (0, 2)]  # Gap in the middle
+        black_moves = setup_and_test(gap_positions, 1)
+        
+        # Verify no group moves are generated for non-adjacent marbles
+        for move_sequence in black_moves.values():
+            assert len(move_sequence) == 1, "Non-adjacent marbles should only generate single marble moves"
+
+    def test_diagonal_move_counts(self, empty_board):
+        """Test the exact number of moves possible for diagonal groups."""
+        board = empty_board
+        
+        # Test top-left diagonal (/) moves
+        def test_top_left_diagonal():
+            board.empty_board()
+            # Two marbles diagonal
+            board.board[0, 0] = board.board[0, 1] = 1
+            moves = board.get_valid_moves(1)
+            assert len(moves) == 16, f"Two marbles in top-left diagonal should have 16 moves, got {len(moves)}"
+            
+            # Three marbles diagonal
+            board.empty_board()
+            board.board[0, 0] = board.board[0, 1] = board.board[0, 2] = 1
+            moves = board.get_valid_moves(1)
+            assert len(moves) == 30, f"Three marbles in top-left diagonal should have 30 moves, got {len(moves)}"
+            
+            # Print move breakdown for debugging
+            single_moves = sum(1 for move in moves.keys() if len(move) == 1)
+            group_moves = sum(1 for move in moves.keys() if len(move) > 1)
+            print(f"\nTop-left diagonal moves breakdown:", file=sys.stderr)
+            print(f"Single marble moves: {single_moves}", file=sys.stderr)
+            print(f"Group moves: {group_moves}", file=sys.stderr)
+        
+        # Test top-right diagonal (\) moves
+        def test_top_right_diagonal():
+            board.empty_board()
+            # Two marbles diagonal
+            board.board[0, 0] = board.board[1, 1] = 1
+            moves = board.get_valid_moves(1)
+            assert len(moves) == 16, f"Two marbles in top-right diagonal should have 16 moves, got {len(moves)}"
+            
+            # Three marbles diagonal
+            board.empty_board()
+            board.board[0, 0] = board.board[1, 1] = board.board[2, 2] = 1
+            moves = board.get_valid_moves(1)
+            assert len(moves) == 30, f"Three marbles in top-right diagonal should have 30 moves, got {len(moves)}"
+            
+            # Print move breakdown for debugging
+            single_moves = sum(1 for move in moves.keys() if len(move) == 1)
+            group_moves = sum(1 for move in moves.keys() if len(move) > 1)
+            print(f"\nTop-right diagonal moves breakdown:", file=sys.stderr)
+            print(f"Single marble moves: {single_moves}", file=sys.stderr)
+            print(f"Group moves: {group_moves}", file=sys.stderr)
+        
+        # Test pushing scenarios
+        def test_diagonal_pushing():
+            # Top-left diagonal pushing
+            board.empty_board()
+            board.board[0, 0] = board.board[0, 1] = 1  # Two black marbles
+            board.board[0, 2] = 2  # One white marble to push
+            moves = board.get_valid_moves(1)
+            assert len(moves) == 15, f"Two marbles pushing one in top-left diagonal should have 14 moves, got {len(moves)}"
+            
+            # Top-right diagonal pushing
+            board.empty_board()
+            board.board[0, 0] = board.board[1, 1] = 1  # Two black marbles
+            board.board[2, 2] = 2  # One white marble to push
+            moves = board.get_valid_moves(1)
+            assert len(moves) == 15, f"Two marbles pushing one in top-right diagonal should have 14 moves, got {len(moves)}"
+            
+            # Print pushing moves breakdown
+            single_moves = sum(1 for move in moves.keys() if len(move) == 1)
+            pushing_moves = sum(1 for move in moves.keys() if len(move) > 1)
+            print(f"\nDiagonal pushing moves breakdown:", file=sys.stderr)
+            print(f"Single marble moves: {single_moves}", file=sys.stderr)
+            print(f"Pushing moves: {pushing_moves}", file=sys.stderr)
+        
+        # Run all subtests
+        test_top_left_diagonal()
+        test_top_right_diagonal()
+        test_diagonal_pushing()

@@ -1,5 +1,6 @@
 import random
 import numpy as np
+import sys
 from typing import List, Tuple, Dict
 from environment import AbaloneBoard
 from environment import AbaloneEnv
@@ -103,7 +104,7 @@ class HeuristicAgent:
         # 1. Material advantage (marble count difference) - most important
         my_marbles = np.sum(state[self.player])
         opponent_marbles = np.sum(state[self.opponent])
-        score = 15.0 * (my_marbles - opponent_marbles)
+        material_score = 15.0 * (my_marbles - opponent_marbles)
         
         # Get positions of marbles (only calculate once)
         my_positions = np.where(state[self.player] == 1)[0].tolist()
@@ -112,20 +113,15 @@ class HeuristicAgent:
         # 2. Position control - control center
         my_position_score = sum(self.position_weights[pos] for pos in my_positions)
         opp_position_score = sum(self.position_weights[pos] for pos in opponent_positions)
-        score += 3.0 * (my_position_score - opp_position_score)
+        position_score = 3.0 * (my_position_score - opp_position_score)
         
         # 3. Group cohesion - keep marbles together
-        score += 3.0 * self._calculate_cohesion_fast(my_positions)
+        cohesion_score = 3.0 * self._calculate_cohesion_fast(my_positions)
         
         # 4. Pushing potential - reward positions that can push opponent marbles
-        pushing_score = self._calculate_pushing_potential_fast(board, my_positions, opponent_positions)
-        score += 2.0 * pushing_score
+        pushing_score = 2.0 * self._calculate_pushing_potential_fast(board, my_positions, opponent_positions)
         
-        # 5. Extra reward for moves that push marbles off the board
-        if opponent_marbles < 14:  # Some marbles were pushed off
-            score += 20.0 * (14 - opponent_marbles)
-        
-        return score
+        return material_score + position_score + cohesion_score + pushing_score
     
     def _calculate_cohesion_fast(self, positions: List[int]) -> float:
         """Faster cohesion calculation focusing on immediate neighbors."""
@@ -141,9 +137,12 @@ class HeuristicAgent:
             x, y = self._index_to_coord(pos)
             # Check the six adjacent positions
             for dx, dy in [(1,0), (-1,0), (0,1), (0,-1), (1,1), (-1,-1)]:
-                neighbor_pos = self._coord_to_index((x + dx, y + dy))
-                if neighbor_pos in pos_set:
-                    cohesion += 1.0
+                new_x, new_y = x + dx, y + dy
+                # Check validity before conversion to index
+                if self.env.board.is_valid_position((new_x, new_y)):
+                    neighbor_pos = self._coord_to_index((new_x, new_y))
+                    if neighbor_pos in pos_set:
+                        cohesion += 1.0
                     
         return cohesion / 2.0  # Divide by 2 as each connection is counted twice
     
@@ -153,7 +152,7 @@ class HeuristicAgent:
         """Simplified pushing potential calculation."""
         if not opponent_positions:
             return 0.0
-            
+        
         pushing_score = 0.0
         my_pos_set = set(my_positions)
         opp_pos_set = set(opponent_positions)
@@ -162,13 +161,14 @@ class HeuristicAgent:
         for opp_pos in opponent_positions:
             x, y = self._index_to_coord(opp_pos)
             
-            # Check each direction
+            # Check the six Abalone directions
             for dx, dy in [(1,0), (-1,0), (0,1), (0,-1), (1,1), (-1,-1)]:
-                push_from = self._coord_to_index((x - dx, y - dy))
-                push_to = self._coord_to_index((x + dx, y + dy))
-                
-                if push_from in my_pos_set:
-                    if push_to not in opp_pos_set: # we should also check if the push_to is not occupied by our own marbles
+                new_x, new_y = x + dx, y + dy
+                if self.env.board.is_valid_position((new_x - dx, new_y - dy)) and self.env.board.is_valid_position((new_x, new_y)):
+                    push_from = self._coord_to_index((x - dx, y - dy))
+                    push_to = self._coord_to_index((new_x, new_y))
+                    
+                    if push_from in my_pos_set and push_to not in opp_pos_set:
                         pushing_score += 1.0
                         
         return pushing_score
