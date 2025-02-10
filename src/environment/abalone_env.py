@@ -202,7 +202,7 @@ class AbaloneEnv(gym.Env):
                 return -10.0
                 
         # Small reward for pushing off opponent marbles
-        return marble_diff * 1  # Scale down the intermediate rewards
+        return marble_diff * 2  # Increase the intermediate reward to make the agent more aggressive
     
     def _move_to_action(self, move):
         """Convert a move to an action index."""
@@ -307,6 +307,52 @@ class AbaloneEnv(gym.Env):
         # Calculate final action index
         action = (((hex_position * 3 + (group_size - 1)) * 6 + direction_idx) * 3 + move_type)
         return action
+
+    def flip_action_for_player_2(self, action_idx):
+        """
+        Convert an action from player 2's perspective to actual board position.
+        1. Convert action index to move using the existing encoding scheme
+        2. Invert all positions in the move through central symmetry
+        3. For broadside moves only, reverse the order of marbles
+        4. Convert back to action index
+        """
+        # 1. Convert action to move using existing method
+        try:
+            move = self._action_to_move(action_idx)
+        except ValueError:
+            return -1
+        
+        # Determine if it's a broadside move
+        is_broadside = False
+        if len(move) > 1:
+            first_dir = (
+                move[0][1][0] - move[0][0][0],
+                move[0][1][1] - move[0][0][1]
+            )
+            second_dir = (
+                move[1][0][0] - move[0][0][0],
+                move[1][0][1] - move[0][0][1]
+            )
+            is_broadside = second_dir != (-first_dir[0], -first_dir[1])
+        
+        # 2. Invert all positions through central symmetry
+        flipped_move = []
+        for from_pos, to_pos in move:
+            if from_pos is not None:
+                from_pos = (-from_pos[0], -from_pos[1])
+            if to_pos is not None:
+                to_pos = (-to_pos[0], -to_pos[1])
+            flipped_move.append((from_pos, to_pos))
+        
+        # 3. For broadside moves only, reverse the order
+        if is_broadside:
+            flipped_move.reverse()
+        
+        # 4. Convert back to action index
+        try:
+            return self._move_to_action(tuple(flipped_move))
+        except ValueError:
+            return -1
 
 def transform_actions_to_moves(env, action_indices):
     """Transform a list of action indices into moves using the environment's _action_to_move method."""

@@ -725,6 +725,36 @@ class AbaloneBoard:
         board_helper = _BoardHelper(self._board)
         return _get_broadside_moves_helper(group, self._board, board_helper)
     
+ 
+    
+    def flip_state_for_player_2(self, state):
+        """
+        Flip the state so White (player 2) sees the board as if they were Black at bottom.
+        This involves:
+        1. Swapping Black and White channels (channels 1 and 2)
+        2. Inverting the board through central symmetry (x,y) -> (-x,-y)
+        """
+        # Create a new array to store the flipped state
+        flipped_state = np.zeros_like(state)
+        
+        # 1. Swap Black and White channels
+        flipped_state[0] = state[0]  # Empty spaces stay the same
+        flipped_state[1] = state[2]  # White becomes Black
+        flipped_state[2] = state[1]  # Black becomes White
+        
+        # 2. Invert positions through central symmetry
+        for i in range(3):
+            temp = np.zeros_like(flipped_state[i])
+            for idx in range(61):
+                x, y = self._index_to_coord(idx)
+                # Flip coordinates through center (0,0)
+                flipped_idx = self._coord_to_index((-x, -y))
+                temp[flipped_idx] = flipped_state[i][idx]
+            flipped_state[i] = temp
+        
+        return flipped_state
+    
+
     ############################################################################
     # Deprecated methods
     ############################################################################
@@ -778,4 +808,4 @@ class AbaloneBoard:
                 moves.append([(pos, new_pos)])  # Wrap in list to match group moves format
         
         return moves
-    
+        
