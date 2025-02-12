@@ -49,7 +49,7 @@ class HeuristicAgent:
         # Try up to 20 random valid moves instead of all possible moves
         best_action = None
         best_score = float('-inf')
-        moves_to_try = min(20, len(valid_moves))
+        moves_to_try = min(50, len(valid_moves))
         
         # Sample from valid_moves and keep both player moves and complete moves
         move_pairs = random.sample(list(valid_moves.items()), moves_to_try)
@@ -104,7 +104,7 @@ class HeuristicAgent:
         # 1. Material advantage (marble count difference) - most important
         my_marbles = np.sum(state[self.player])
         opponent_marbles = np.sum(state[self.opponent])
-        material_score = 15.0 * (my_marbles - opponent_marbles)
+        material_score = 25.0 * (my_marbles - opponent_marbles)
         
         # Get positions of marbles (only calculate once)
         my_positions = np.where(state[self.player] == 1)[0].tolist()
@@ -119,7 +119,7 @@ class HeuristicAgent:
         cohesion_score = 3.0 * self._calculate_cohesion_fast(my_positions)
         
         # 4. Pushing potential - reward positions that can push opponent marbles
-        pushing_score = 2.0 * self._calculate_pushing_potential_fast(board, my_positions, opponent_positions)
+        pushing_score = 3.0 * self._calculate_pushing_potential_fast(board, my_positions, opponent_positions)
         
         return material_score + position_score + cohesion_score + pushing_score
     
