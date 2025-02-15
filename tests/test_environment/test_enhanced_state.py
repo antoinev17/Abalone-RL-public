@@ -23,26 +23,219 @@ def test_occupancy_channels():
         assert all(val in [0, 1] for val in state[0:3, pos])
 
 def test_distance_features():
-    """Test that distance features are properly normalized."""
+    """Test distance features for various positions."""
     board = AbaloneBoard()
+    board.empty_board()
+    
+    # Test positions and their expected distances
+    test_cases = [
+        ((0, 0), 0.0),    # Center
+        ((4, 0), 1.0),    # Edge
+        ((2, 2), 0.5),    # Intermediate
+        ((-3, -1), 0.75), # Between center and edge
+        ((4, 4), 1.0),    # Corner
+    ]
+    
+    for pos, expected_dist in test_cases:
+        idx = board._coord_to_index(pos)
+        state = board.get_state()
+        
+        # Channel 3: Distance from center (normalized by 4)
+        dist_from_center = max(abs(pos[0]), abs(pos[1])) if pos[0] * pos[1] >= 0 else (abs(pos[0]) + abs(pos[1]))
+        expected_dist_from_center = dist_from_center / 4.0
+        assert np.isclose(state[3, idx], expected_dist_from_center), f"Distance from center incorrect for position {pos}"
+        
+        # Channel 4: Distance from edge (normalized by 4)
+        expected_dist_from_edge = (4 - dist_from_center) / 4.0
+        assert np.isclose(state[4, idx], expected_dist_from_edge), f"Distance from edge incorrect for position {pos}"
+
+def test_neighbor_counts():
+    """Test neighbor counting for different configurations."""
+    board = AbaloneBoard()
+    board.empty_board()
+    
+    # Test case 1: Isolated marbles
+    board.board[(0, 0)] = 1  # Black marble in center
+    board.board[(2, 0)] = 2  # White marble with no neighbors
+    
     state = board.get_state()
-    
-    # Check that distance features are normalized between 0 and 1
-    assert np.all(state[3:5] >= 0)
-    assert np.all(state[3:5] <= 1)
-    
-    # Check center position has expected values
     center_idx = board._coord_to_index((0, 0))
-    assert state[3, center_idx] == 0  # Distance from center should be 0
-    assert state[4, center_idx] == 1  # Distance from edge should be 1
+    isolated_idx = board._coord_to_index((2, 0))
     
-    # Check corner positions have expected values
-    corner_positions = [(-4, -4), (-4, 0), (0, -4), (4, 4), (4, 0), (0, 4)]
-    for pos in corner_positions:
-        if board.is_valid_position(pos):
-            idx = board._coord_to_index(pos)
-            assert state[3, idx] == 1  # Distance from center should be 1
-            assert state[4, idx] == 0  # Distance from edge should be 0
+    assert state[5, center_idx] == 0  # No friendly neighbors
+    assert state[6, center_idx] == 0  # No enemy neighbors
+    assert state[5, isolated_idx] == 0  # No friendly neighbors
+    assert state[6, isolated_idx] == 0  # No enemy neighbors
+    
+    # Test case 2: Mixed neighbors
+    board.empty_board()
+    # Create a pattern with mixed neighbors
+    positions = {
+        (0, 0): 1,    # Center black
+        (1, 0): 1,    # Black neighbor
+        (-1, 0): 2,   # White neighbor
+        (0, 1): 1,    # Black neighbor
+        (0, -1): 2,   # White neighbor
+    }
+    for pos, value in positions.items():
+        board.board[pos] = value
+    
+    state = board.get_state()
+    center_idx = board._coord_to_index((0, 0))
+    
+    assert np.isclose(state[5, center_idx], 2/6)  # 2 friendly neighbors
+    assert np.isclose(state[6, center_idx], 2/6)  # 2 enemy neighbors
+
+def test_group_membership():
+    """Test group membership detection for various configurations."""
+    board = AbaloneBoard()
+    board.empty_board()
+    
+    # Test case 1: Single marbles
+    board.board[(0, 0)] = 1
+    state = board.get_state()
+    idx = board._coord_to_index((0, 0))
+    assert state[7, idx] == 0  # Single marble has no group membership
+    
+    # Test case 2: Pair of marbles
+    board.empty_board()
+    board.board[(0, 0)] = 1
+    board.board[(1, 0)] = 1
+    state = board.get_state()
+    idx1 = board._coord_to_index((0, 0))
+    idx2 = board._coord_to_index((1, 0))
+    assert state[7, idx1] == 0.5  # Part of a pair
+    assert state[7, idx2] == 0.5  # Part of a pair
+    
+    # Test case 3: Triple of marbles
+    board.empty_board()
+    board.board[(0, 0)] = 1
+    board.board[(1, 0)] = 1
+    board.board[(2, 0)] = 1
+    state = board.get_state()
+    idx1 = board._coord_to_index((0, 0))
+    idx2 = board._coord_to_index((1, 0))
+    idx3 = board._coord_to_index((2, 0))
+    assert state[7, idx1] == 1.0  # Part of a triple
+    assert state[7, idx2] == 1.0  # Part of a triple
+    assert state[7, idx3] == 1.0  # Part of a triple
+    
+    # Test case 4: Multiple groups
+    board.empty_board()
+    # Create two separate groups with clear separation
+    # Pair at bottom (using positions from initial black setup)
+    board.board[(-4, -4)] = 1
+    board.board[(-3, -4)] = 1  # Pair at bottom row
+    
+    # Triple at top (using positions from initial white setup)
+    board.board[(2, 4)] = 1
+    board.board[(3, 4)] = 1
+    board.board[(4, 4)] = 1  # Triple at top row
+    
+    state = board.get_state()
+    pair_idx1 = board._coord_to_index((-4, -4))
+    pair_idx2 = board._coord_to_index((-3, -4))
+    triple_idx1 = board._coord_to_index((2, 4))
+    triple_idx2 = board._coord_to_index((3, 4))
+    triple_idx3 = board._coord_to_index((4, 4))
+    
+    assert state[7, pair_idx1] == 0.5  # Part of a pair
+    assert state[7, pair_idx2] == 0.5  # Part of a pair
+    assert state[7, triple_idx1] == 1.0  # Part of a triple
+    assert state[7, triple_idx2] == 1.0  # Part of a triple
+    assert state[7, triple_idx3] == 1.0  # Part of a triple
+
+def test_complex_threats():
+    """Test threat detection in complex scenarios."""
+    board = AbaloneBoard()
+    
+    # Test case 1: Complex rim threat with multiple groups
+    board.empty_board()
+    # Set up a complex threat scenario with multiple groups
+    board.board[(-4, 0)] = 1  # Black marble on rim
+    board.board[(-3, 0)] = 1  # Supporting black marble
+    board.board[(-2, 0)] = 2  # White marble
+    board.board[(-1, 0)] = 2  # White marble
+    board.board[(0, 0)] = 2   # White marble
+    
+    state = board.get_state()
+    rim_idx = board._coord_to_index((-4, 0))
+    assert state[8, rim_idx] == 1  # Should detect threat from three white marbles
+    
+    # Test case 2: Multiple threat directions
+    board.empty_board()
+    # Set up threats from multiple directions
+    board.board[(4, 4)] = 1   # Black marble in corner
+    board.board[(3, 4)] = 2   # White marble
+    board.board[(2, 4)] = 2   # White marble
+    board.board[(4, 3)] = 2   # White marble in different direction
+    board.board[(4, 2)] = 2   # White marble
+    
+    state = board.get_state()
+    corner_idx = board._coord_to_index((4, 4))
+    assert state[8, corner_idx] == 1  # Should detect threat from either direction
+    
+    # Test case 3: Blocked threats
+    board.empty_board()
+    # Set up a scenario where threats are blocked
+    board.board[(-4, 0)] = 1  # Black marble on rim
+    board.board[(-3, 0)] = 1  # Friendly blocking marble
+    board.board[(-2, 0)] = 2  # White marble
+    board.board[(-1, 0)] = 2  # White marble
+    
+    state = board.get_state()
+    rim_idx = board._coord_to_index((-4, 0))
+    assert state[8, rim_idx] == 0  # Should not detect threat due to friendly blocker
+    
+    # Test case 4: Diagonal threats
+    board.empty_board()
+    # Set up diagonal threat pattern
+    board.board[(4, 4)] = 1   # Black marble in corner
+    board.board[(3, 3)] = 2   # White marble
+    board.board[(2, 2)] = 2   # White marble
+    
+    state = board.get_state()
+    corner_idx = board._coord_to_index((4, 4))
+    assert state[8, corner_idx] == 1  # Should detect diagonal threat
+
+def test_state_consistency():
+    """Test that state representation remains consistent across different board configurations."""
+    board = AbaloneBoard()
+    
+    # Test multiple board configurations
+    configurations = [
+        # Empty board
+        [],
+        # Single marble
+        [((0, 0), 1)],
+        # Two marbles
+        [((0, 0), 1), ((1, 0), 2)],
+        # Complex configuration
+        [((0, 0), 1), ((1, 0), 1), ((2, 0), 1),  # Black group
+         ((-1, 0), 2), ((-2, 0), 2),             # White group
+         ((0, 2), 1), ((1, 2), 2)]               # Mixed positions
+    ]
+    
+    for config in configurations:
+        board.empty_board()
+        for pos, value in config:
+            board.board[pos] = value
+            
+        # Get state multiple times and verify consistency
+        state1 = board.get_state()
+        state2 = board.get_state()
+        state3 = board.get_state()
+        
+        # All states should be identical
+        np.testing.assert_array_equal(state1, state2)
+        np.testing.assert_array_equal(state2, state3)
+        
+        # Verify channel properties
+        assert np.all(state1[0:3] >= 0) and np.all(state1[0:3] <= 1)  # Occupancy channels
+        assert np.all(state1[3:5] >= 0) and np.all(state1[3:5] <= 1)  # Distance features
+        assert np.all(state1[5:7] >= 0) and np.all(state1[5:7] <= 1)  # Neighbor counts
+        assert np.all(state1[7] >= 0) and np.all(state1[7] <= 1)      # Group membership
+        assert np.all(state1[8] >= 0) and np.all(state1[8] <= 1)      # Threats
 
 def test_rim_tip_threat():
     """Test threat detection for a marble on a rim tip."""
