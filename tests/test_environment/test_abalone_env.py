@@ -98,8 +98,8 @@ def test_action_to_move_broadside():
 
 def test_reset(env):
     obs, _ = env.reset()
-    assert obs.shape == (3, 61)  # Changed to match new state shape
-    assert obs.dtype == np.int8
+    assert obs.shape == (9, 61)  # Updated for 9-channel state
+    assert obs.dtype == np.float32  # Updated to match new state type
     assert env.current_player == 1
 
     # Check initial marble positions
@@ -121,6 +121,12 @@ def test_reset(env):
     assert not np.any(np.logical_and(state[0], state[1]))  # Empty vs Black
     assert not np.any(np.logical_and(state[0], state[2]))  # Empty vs White
     assert not np.any(np.logical_and(state[1], state[2]))  # Black vs White
+    
+    # Verify new channels are properly initialized
+    assert np.all(state[3:5] >= 0) and np.all(state[3:5] <= 1)  # Distance features normalized
+    assert np.all(state[5:7] >= 0) and np.all(state[5:7] <= 1)  # Neighbor counts normalized
+    assert np.all(state[7] >= 0) and np.all(state[7] <= 1)      # Group indicator normalized
+    assert np.all(state[8] >= 0) and np.all(state[8] <= 1)      # Threat indicator is binary
 
 def test_invalid_move(env):
     env.reset()

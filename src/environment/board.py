@@ -610,27 +610,139 @@ class AbaloneBoard:
         return True
     
     def get_state(self) -> np.ndarray:
-        """Return the board state as 3 channels (empty, black, white).
-        Returns a (3, 61) array where each channel represents:
+        """Return the board state as multiple channels.
+        Returns a (9, 61) array where each channel represents:
         - Channel 0: Empty positions (1 where empty, 0 elsewhere)
         - Channel 1: Black marbles (1 where present, 0 elsewhere)
         - Channel 2: White marbles (1 where present, 0 elsewhere)
+        - Channel 3: Distance from center (normalized [0,1])
+        - Channel 4: Distance from edge (normalized [0,1])
+        - Channel 5: Friendly neighbors count (normalized [0,1])
+        - Channel 6: Enemy neighbors count (normalized [0,1])
+        - Channel 7: Part of group indicator (0: single, 0.5: pair, 1.0: triple)
+        - Channel 8: Under threat indicator (1 if position can be pushed by enemy)
         """
-        state = np.zeros((3, 61), dtype=np.int8)
+        state = np.zeros((9, 61), dtype=np.float32)
         
         # For each valid position
         idx = 0
         for y in range(4, -5, -1):  # Top to bottom
             for x in range(-4, 5):  # Left to right
-                if self.is_valid_position((x, y)):
-                    val = self.board[x, y]
-                    # Set exactly one channel to 1
+                pos = (x, y)
+                if self.is_valid_position(pos):
+                    # Set occupancy channels (0-2)
+                    val = self.board[pos]
                     if val == 0:
                         state[0, idx] = 1  # Empty
                     elif val == 1:
                         state[1, idx] = 1  # Black
                     else:  # val == 2
                         state[2, idx] = 1  # White
+                    
+                    # Calculate and set distance from center (channel 3)
+                    dist_from_center = max(abs(x), abs(y)) if x * y >= 0 else abs(x) + abs(y)
+                    state[3, idx] = dist_from_center / 4.0  # Normalize by max distance
+                    
+                    # Calculate and set distance from edge (channel 4)
+                    dist_from_edge = 4 - dist_from_center  # Invert distance from center
+                    state[4, idx] = dist_from_edge / 4.0  # Normalize by max distance
+                    
+                    # Only calculate additional features for non-empty positions
+                    if val != 0:
+                        # Count friendly and enemy neighbors (channels 5-6)
+                        friendly_neighbors = 0
+                        enemy_neighbors = 0
+                        for dx, dy in self.directions:
+                            neighbor = (x + dx, y + dy)
+                            if self.is_valid_position(neighbor):
+                                neighbor_val = self.board[neighbor]
+                                if neighbor_val == val:
+                                    friendly_neighbors += 1
+                                elif neighbor_val != 0:  # Not empty and not friendly
+                                    enemy_neighbors += 1
+                        
+                        state[5, idx] = friendly_neighbors / 6.0  # Max 6 neighbors
+                        state[6, idx] = enemy_neighbors / 6.0
+                        
+                        # Calculate group membership (channel 7)
+                        # Find all groups and check if this position is part of any
+                        player_positions = [(i, j) for i in range(-4, 5) for j in range(-4, 5)
+                                          if self.is_valid_position((i, j)) and self.board[(i, j)] == val]
+                        groups = self._find_marble_groups(player_positions)
+                        max_group_size = 1
+                        for group in groups:
+                            if pos in group:
+                                max_group_size = max(max_group_size, len(group))
+                        state[7, idx] = (max_group_size - 1) / 2.0  # Normalize to [0, 1]
+                        
+                        # Calculate if under threat (channel 8)
+                        # Optimize threat detection based on position type
+                        enemy_val = 3 - val  # Opposite player
+                        is_under_threat = False
+                        
+                        # Check if on outer rim (distance from edge is 0)
+                        if dist_from_edge == 0:
+                            # Determine if it's a tip or side position
+                            # When on the rim, we always have 2 rim neighbors
+                            rim_directions = []  # Store directions of rim neighbors
+                            inward_directions = []  # Store directions pointing inward
+                            
+                            for dx, dy in self.directions:
+                                neighbor = (x + dx, y + dy)
+                                if self.is_valid_position(neighbor):
+                                    nx, ny = neighbor
+                                    if nx * ny >= 0:
+                                        neighbor_dist = max(abs(nx), abs(ny))
+                                    else:
+                                        neighbor_dist = abs(nx) + abs(ny)
+                                        
+                                    if neighbor_dist == 4:
+                                        rim_directions.append((dx, dy))
+                                    else:
+                                        inward_directions.append((dx, dy))
+                            
+                            # Check rim threats first (2 enemy marbles in line)
+                            if len(inward_directions) == 1:  # It's a tip
+                                # Check both rim directions and the inward direction
+                                for dx, dy in rim_directions + inward_directions:
+                                    back_x, back_y = x + dx, y + dy
+                                    if self.is_valid_position((back_x, back_y)):
+                                        back2_x, back2_y = back_x + dx, back_y + dy
+                                        if (self.is_valid_position((back2_x, back2_y)) and
+                                            self.board[(back_x, back_y)] == enemy_val and
+                                            self.board[(back2_x, back2_y)] == enemy_val):
+                                            is_under_threat = True
+                                            break
+                            else:  # It's a side
+                                # Check both inward directions
+                                for dx, dy in inward_directions[:2]:
+                                    back_x, back_y = x + dx, y + dy
+                                    if self.is_valid_position((back_x, back_y)):
+                                        back2_x, back2_y = back_x + dx, back_y + dy
+                                        if (self.is_valid_position((back2_x, back2_y)) and
+                                            self.board[(back_x, back_y)] == enemy_val and
+                                            self.board[(back2_x, back2_y)] == enemy_val):
+                                            is_under_threat = True
+                                            break
+                            
+                            # If not under rim threat, check for expulsion threats
+                            if not is_under_threat:
+                                # Check for friendly marbles that could be pushed
+                                for dx, dy in inward_directions+rim_directions:
+                                    front_x, front_y = x + dx, y + dy
+                                    if self.board[(front_x, front_y)] == val:
+                                        # Look in the same direction for enemy marbles
+                                        front2_x, front2_y = front_x + dx, front_y + dy
+                                        if self.is_valid_position((front2_x, front2_y)) and self.board[(front2_x, front2_y)] == enemy_val:
+                                            front3_x, front3_y = front2_x + dx, front2_y + dy
+                                            if self.is_valid_position((front3_x, front3_y)) and self.board[(front2_x, front2_y)] == enemy_val:
+                                                front4_x, front4_y = front3_x + dx, front3_y + dy
+                                                if self.is_valid_position((front4_x, front4_y)) and self.board[(front4_x, front4_y)] == enemy_val:
+                                                    is_under_threat = True
+                                                    break
+                        
+                        state[8, idx] = float(is_under_threat)
+                    
                     idx += 1
         
         return state
@@ -733,24 +845,37 @@ class AbaloneBoard:
         This involves:
         1. Swapping Black and White channels (channels 1 and 2)
         2. Inverting the board through central symmetry (x,y) -> (-x,-y)
+        3. Maintaining distance features as they are symmetric
+        4. Swapping friendly/enemy neighbor counts
+        5. Flipping group and threat indicators
         """
         # Create a new array to store the flipped state
         flipped_state = np.zeros_like(state)
         
-        # 1. Swap Black and White channels
-        flipped_state[0] = state[0]  # Empty spaces stay the same
-        flipped_state[1] = state[2]  # White becomes Black
-        flipped_state[2] = state[1]  # Black becomes White
+        # Create a mapping for flipped indices
+        flipped_indices = np.zeros(61, dtype=np.int32)
+        for idx in range(61):
+            x, y = self._index_to_coord(idx)
+            # Flip coordinates through center (0,0)
+            flipped_indices[idx] = self._coord_to_index((-x, -y))
         
-        # 2. Invert positions through central symmetry
-        for i in range(3):
-            temp = np.zeros_like(flipped_state[i])
-            for idx in range(61):
-                x, y = self._index_to_coord(idx)
-                # Flip coordinates through center (0,0)
-                flipped_idx = self._coord_to_index((-x, -y))
-                temp[flipped_idx] = flipped_state[i][idx]
-            flipped_state[i] = temp
+        # 1 & 2. Handle occupancy channels with position flipping
+        flipped_state[0] = state[0][flipped_indices]  # Empty spaces
+        flipped_state[1] = state[2][flipped_indices]  # White becomes Black
+        flipped_state[2] = state[1][flipped_indices]  # Black becomes White
+        
+        # 3. Copy distance features (they remain the same under rotation)
+        flipped_state[3] = state[3][flipped_indices]  # Distance from center
+        flipped_state[4] = state[4][flipped_indices]  # Distance from edge
+        
+        # 4. Swap friendly/enemy neighbor counts
+        flipped_state[5] = state[6][flipped_indices]  # Enemy becomes friendly
+        flipped_state[6] = state[5][flipped_indices]  # Friendly becomes enemy
+        
+        # 5. Flip group and threat indicators
+        # Group membership is independent of marble color, just flip positions
+        flipped_state[7] = state[7][flipped_indices]  # Group membership (0: single, 0.5: pair, 1.0: triple)
+        flipped_state[8] = state[8][flipped_indices]  # Threat indicator
         
         return flipped_state
     

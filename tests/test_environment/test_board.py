@@ -364,24 +364,26 @@ class TestAbaloneBoard:
         """Test the channel-based state representation."""
         # Test empty board
         state = empty_board.get_state()
-        assert state.shape == (3, 61)
+        assert state.shape == (9, 61)  # Updated for 9-channel state
+        assert state.dtype == np.float32  # Updated to match new state type
         assert np.all(state[0] == 1)  # All positions empty
-        assert np.all(state[1:] == 0)  # No marbles
+        assert np.all(state[1:3] == 0)  # No marbles
+        assert np.all(state[3:] >= 0) and np.all(state[3:] <= 1)  # All features normalized
         
         # Test initial board setup
         board = empty_board
         board.initialize_board()
         state = board.get_state()
         
-        # Check channel shapes
-        assert state.shape == (3, 61)
-        assert state.dtype == np.int8
+        # Check channel shapes and types
+        assert state.shape == (9, 61)  # Updated for 9-channel state
+        assert state.dtype == np.float32  # Updated to match new state type
         
         # Count marbles
         assert np.sum(state[1]) == 14  # 14 black marbles
         assert np.sum(state[2]) == 14  # 14 white marbles
         
-        # Test mutual exclusivity
+        # Test mutual exclusivity of occupancy channels
         assert not np.any(np.logical_and(state[0], state[1]))  # Empty vs Black
         assert not np.any(np.logical_and(state[0], state[2]))  # Empty vs White
         assert not np.any(np.logical_and(state[1], state[2]))  # Black vs White
@@ -395,6 +397,12 @@ class TestAbaloneBoard:
         
         bottom_left_idx = board._coord_to_index((-4, -4))
         assert state[1, bottom_left_idx] == 1  # Should be black marble
+        
+        # Test new feature channels
+        assert np.all(state[3:5] >= 0) and np.all(state[3:5] <= 1)  # Distance features normalized
+        assert np.all(state[5:7] >= 0) and np.all(state[5:7] <= 1)  # Neighbor counts normalized
+        assert np.all(state[7] >= 0) and np.all(state[7] <= 1)      # Group indicator normalized
+        assert np.all(state[8] >= 0) and np.all(state[8] <= 1)      # Threat indicator is binary
 
     def test_coordinate_mapping(self, empty_board):
         """Test the coordinate to index mapping."""
@@ -438,8 +446,8 @@ class TestAbaloneBoard:
         state = empty_board.get_state()
         
         # Verify state shape and type
-        assert state.shape == (3, 61)
-        assert state.dtype == np.int8
+        assert state.shape == (9, 61)  # Updated for 9 channels
+        assert state.dtype == np.float32  # Updated for float32 type
         
         # Check each position in the state
         for y in range(4, -5, -1):
@@ -448,8 +456,8 @@ class TestAbaloneBoard:
                     idx = empty_board._coord_to_index((x, y))
                     value = empty_board.board[x, y]
                     
-                    # Check that exactly one channel is 1 at each position
-                    assert sum(state[:, idx]) == 1, f"Position ({x}, {y}) should have exactly one 1 across channels"
+                    # Check that exactly one channel is 1 in the occupancy channels (0-2)
+                    assert sum(state[0:3, idx]) == 1, f"Position ({x}, {y}) should have exactly one 1 across occupancy channels"
                     
                     if value == 0:
                         assert state[0, idx] == 1, f"Empty position ({x}, {y}) should be 1 in channel 0"
@@ -463,11 +471,25 @@ class TestAbaloneBoard:
                         assert state[0, idx] == 0, f"White marble at ({x}, {y}) should be 0 in channel 0"
                         assert state[1, idx] == 0, f"White marble at ({x}, {y}) should be 0 in channel 1"
                         assert state[2, idx] == 1, f"White marble at ({x}, {y}) should be 1 in channel 2"
+                    
+                    # Check that distance features are normalized
+                    assert 0 <= state[3, idx] <= 1, f"Distance from center at ({x}, {y}) should be normalized"
+                    assert 0 <= state[4, idx] <= 1, f"Distance from edge at ({x}, {y}) should be normalized"
+                    
+                    # Check that neighbor counts are normalized
+                    assert 0 <= state[5, idx] <= 1, f"Friendly neighbor count at ({x}, {y}) should be normalized"
+                    assert 0 <= state[6, idx] <= 1, f"Enemy neighbor count at ({x}, {y}) should be normalized"
+                    
+                    # Check that group indicator is normalized
+                    assert 0 <= state[7, idx] <= 1, f"Group indicator at ({x}, {y}) should be normalized"
+                    
+                    # Check that threat indicator is binary
+                    assert state[8, idx] in [0, 1], f"Threat indicator at ({x}, {y}) should be binary"
         
         # Verify specific test positions
         for pos, value in test_positions.items():
             idx = empty_board._coord_to_index(pos)
-            channel = value if value < 2 else 2  # Map value 2 to channel 2
+            channel = 1 if value == 1 else 2  # Map value 1 to channel 1 (black), value 2 to channel 2 (white)
             assert state[channel, idx] == 1, f"Marble at {pos} should be 1 in channel {channel}"
 
     def test_move_generation_symmetry(self, empty_board):

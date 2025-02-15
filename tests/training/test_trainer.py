@@ -134,7 +134,7 @@ def test_trajectory_collection():
     config.environment.board_size = 9
     env = AbaloneEnv(config)
     device = 'cuda' if torch.cuda.is_available() else 'cpu'
-    trainer = PPOTrainer(env, device=device)
+    trainer = PPOTrainer(env, device=device, opponent_type='random')  # Use random opponent for testing
     
     # Collect a trajectory
     result = trainer.collect_trajectory()
@@ -152,7 +152,17 @@ def test_trajectory_collection():
     assert 'action_probs' in first_exp
     assert 'valid_actions' in first_exp
     
+    # Verify state shape
+    assert first_exp['state'].shape == (9, 61), "Incorrect state shape"  # Updated for 9 channels
+    
     # Verify no invalid values
     assert not math.isnan(first_exp['reward']), "NaN values in reward"
     assert not math.isnan(first_exp['value']), "NaN values in value"
-    assert not torch.isnan(first_exp['action_probs']).any(), "NaN values in action_probs" 
+    assert not torch.isnan(first_exp['action_probs']).any(), "NaN values in action_probs"
+    
+    # Verify trajectory info
+    assert 'episodes_completed' in result
+    assert 'episode_reward' in result
+    assert 'avg_episode_length' in result
+    assert 'black_wins' in result
+    assert 'white_wins' in result 
