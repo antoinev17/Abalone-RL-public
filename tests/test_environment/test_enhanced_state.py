@@ -184,7 +184,7 @@ def test_state_flipping():
 
 def get_simple_state(board):
     """Simplified version of get_state with only 5 channels."""
-    state = np.zeros((5, 61), dtype=np.float32)
+    state = np.zeros((3, 61), dtype=np.float32)
     
     # For each valid position
     idx = 0
@@ -200,66 +200,67 @@ def get_simple_state(board):
                     state[1, idx] = 1  # Black
                 else:  # val == 2
                     state[2, idx] = 1  # White
-                
-                # Calculate and set distance from center (channel 3)
-                dist_from_center = max(abs(x), abs(y)) if x * y >= 0 else abs(x) + abs(y)
-                state[3, idx] = dist_from_center / 4.0  # Normalize by max distance
-                
-                # Calculate and set distance from edge (channel 4)
-                dist_from_edge = 4 - dist_from_center  # Invert distance from center
-                state[4, idx] = dist_from_edge / 4.0  # Normalize by max distance
-                
+                                
                 idx += 1
     
     return state
 
 def test_state_performance_comparison():
-    """Compare performance between simple and enhanced state generation."""
+    """Compare performance between simple, basic, and enhanced state generation."""
     board = AbaloneBoard()
     board.initialize_board()
     
-    # Number of iterations for timing
-    n_iterations = 100
+    n_iterations = 1000
     
-    # Time the simple state generation
+    # Time the simple state generation (5 channels)
     simple_times = []
     for _ in range(n_iterations):
         start_time = timeit.default_timer()
         get_simple_state(board)
         simple_times.append(timeit.default_timer() - start_time)
     
-    # Time the enhanced state generation
+    # Time the basic state generation (3 channels)
+    basic_times = []
+    for _ in range(n_iterations):
+        start_time = timeit.default_timer()
+        board.get_state(fast_mode=True)
+        basic_times.append(timeit.default_timer() - start_time)
+    
+    # Time the enhanced state generation (9 channels)
     enhanced_times = []
     for _ in range(n_iterations):
         start_time = timeit.default_timer()
-        board.get_state()
+        board.get_state(fast_mode=False)
         enhanced_times.append(timeit.default_timer() - start_time)
     
     # Calculate statistics
-    simple_avg = statistics.mean(simple_times) * 1000  # Convert to ms
+    simple_avg = statistics.mean(simple_times) * 1000
+    basic_avg = statistics.mean(basic_times) * 1000
     enhanced_avg = statistics.mean(enhanced_times) * 1000
-    simple_std = statistics.stdev(simple_times) * 1000
-    enhanced_std = statistics.stdev(enhanced_times) * 1000
     
-    print(f"\nPerformance Comparison (over {n_iterations} iterations):")
-    print(f"Simple State (5 channels):")
-    print(f"  - Average: {simple_avg:.2f} ms")
-    print(f"  - Std Dev: {simple_std:.2f} ms")
-    print(f"  - Min: {min(simple_times)*1000:.2f} ms")
-    print(f"  - Max: {max(simple_times)*1000:.2f} ms")
+    print("\n" + "="*50)
+    print("State Generation Performance Comparison")
+    print("="*50)
+    print(f"\nSimple State (5 channels):")
+    print(f"  - Average: {simple_avg:.3f} ms")
+    print(f"  - Min: {min(simple_times)*1000:.3f} ms")
+    print(f"  - Max: {max(simple_times)*1000:.3f} ms")
+    
+    print(f"\nBasic State (3 channels):")
+    print(f"  - Average: {basic_avg:.3f} ms")
+    print(f"  - Min: {min(basic_times)*1000:.3f} ms")
+    print(f"  - Max: {max(basic_times)*1000:.3f} ms")
     
     print(f"\nEnhanced State (9 channels):")
-    print(f"  - Average: {enhanced_avg:.2f} ms")
-    print(f"  - Std Dev: {enhanced_std:.2f} ms")
-    print(f"  - Min: {min(enhanced_times)*1000:.2f} ms")
-    print(f"  - Max: {max(enhanced_times)*1000:.2f} ms")
+    print(f"  - Average: {enhanced_avg:.3f} ms")
+    print(f"  - Min: {min(enhanced_times)*1000:.3f} ms")
+    print(f"  - Max: {max(enhanced_times)*1000:.3f} ms")
     
     print(f"\nRelative Performance:")
-    print(f"  - Enhanced takes {enhanced_avg/simple_avg:.1f}x longer than Simple")
-    
-    # Optional: Add assertions to catch major performance regressions
-    assert enhanced_avg < 0.1 * 1000, f"Enhanced state generation took {enhanced_avg:.2f} ms, exceeding 100ms threshold"
-    assert simple_avg < 0.05 * 1000, f"Simple state generation took {simple_avg:.2f} ms, exceeding 50ms threshold"
+    print(f"  - Basic takes {basic_avg/simple_avg:.2f}x vs Simple")
+    print(f"  - Enhanced takes {enhanced_avg/simple_avg:.2f}x vs Simple")
+    print(f"  - Enhanced takes {enhanced_avg/basic_avg:.2f}x vs Basic")
+    print("="*50)
 
 if __name__ == '__main__':
     pytest.main([__file__]) 

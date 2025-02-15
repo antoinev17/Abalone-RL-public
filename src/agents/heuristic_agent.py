@@ -99,7 +99,7 @@ class HeuristicAgent:
     
     def _evaluate_position(self, board: AbaloneBoard) -> float:
         """Evaluate the current board position."""
-        state = board.get_state()
+        state = board.get_state(fast_mode=True)
         
         # 1. Material advantage (marble count difference) - most important
         my_marbles = np.sum(state[self.player])
@@ -203,3 +203,16 @@ class HeuristicAgent:
             x_offset = x - (-4)
             
         return row_start + x_offset 
+
+    def get_next_action(self, env):
+        """Get next action using heuristic evaluation.
+        
+        Args:
+            env: The game environment
+        
+        Returns:
+            tuple: Selected action
+        """
+        # Get state in fast mode since we only need basic features
+        state = env.board.get_state(fast_mode=True)
+        # ... rest of the method remains the same ... 

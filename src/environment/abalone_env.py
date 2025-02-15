@@ -19,7 +19,7 @@ class AbaloneEnv(gym.Env):
         self.observation_space = spaces.Box(
             low=0,
             high=1,
-            shape=(3, 61),  # 3 channels, 61 valid positions
+            shape=(9, 61),  # 3 channels, 61 valid positions
             dtype=np.int8
         )
         
@@ -155,8 +155,8 @@ class AbaloneEnv(gym.Env):
             winner is None if game is not over, 1 for black, 2 for white
         """
         # Count marbles for each player
-        black_count = np.sum(self.board.get_state()[1])
-        white_count = np.sum(self.board.get_state()[2])
+        black_count = np.sum(self.board.get_state(fast_mode=True)[1])
+        white_count = np.sum(self.board.get_state(fast_mode=True)[2])
         
         # Game ends if either player loses 6 marbles
         if black_count <= 8:
@@ -184,8 +184,8 @@ class AbaloneEnv(gym.Env):
     def _calculate_reward(self, done):
         """Calculate the reward for the current state."""
         # Count marbles for each player
-        black_count = np.sum(self.board.get_state()[1])
-        white_count = np.sum(self.board.get_state()[2])
+        black_count = np.sum(self.board.get_state(fast_mode=True)[1])
+        white_count = np.sum(self.board.get_state(fast_mode=True)[2])
         
         # Base reward on marble difference
         marble_diff = black_count - white_count

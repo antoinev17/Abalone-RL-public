@@ -609,141 +609,141 @@ class AbaloneBoard:
         self.board = new_board
         return True
     
-    def get_state(self) -> np.ndarray:
-        """Return the board state as multiple channels.
-        Returns a (9, 61) array where each channel represents:
-        - Channel 0: Empty positions (1 where empty, 0 elsewhere)
-        - Channel 1: Black marbles (1 where present, 0 elsewhere)
-        - Channel 2: White marbles (1 where present, 0 elsewhere)
-        - Channel 3: Distance from center (normalized [0,1])
-        - Channel 4: Distance from edge (normalized [0,1])
-        - Channel 5: Friendly neighbors count (normalized [0,1])
-        - Channel 6: Enemy neighbors count (normalized [0,1])
-        - Channel 7: Part of group indicator (0: single, 0.5: pair, 1.0: triple)
-        - Channel 8: Under threat indicator (1 if position can be pushed by enemy)
+    def get_state(self, fast_mode=False):
+        """Get the board state as a numpy array.
+        
+        Args:
+            fast_mode (bool): If True, only compute basic features and fill others with 0
+                             for faster computation when full features aren't needed.
+        
+        Returns:
+            np.ndarray: State representation with shape (9, 61)
         """
+        # Always create a 9-channel state
         state = np.zeros((9, 61), dtype=np.float32)
+        
+        # Pre-calculate player positions for both players if needed
+        if not fast_mode:
+            player_1_positions = []
+            player_2_positions = []
+            pos_to_idx = {}  # Map board positions to state indices
+            rim_positions = []  # Track positions on the rim
         
         # For each valid position
         idx = 0
-        for y in range(4, -5, -1):  # Top to bottom
-            for x in range(-4, 5):  # Left to right
+        for y in range(4, -5, -1):
+            for x in range(-4, 5):
                 pos = (x, y)
                 if self.is_valid_position(pos):
                     # Set occupancy channels (0-2)
                     val = self.board[pos]
                     if val == 0:
-                        state[0, idx] = 1  # Empty
+                        state[0, idx] = 1
                     elif val == 1:
-                        state[1, idx] = 1  # Black
+                        state[1, idx] = 1
+                        if not fast_mode:
+                            player_1_positions.append(pos)
+                            pos_to_idx[pos] = idx
+                            if max(abs(x), abs(y)) == 4:  # On rim
+                                rim_positions.append((pos, idx, 1))
                     else:  # val == 2
-                        state[2, idx] = 1  # White
+                        state[2, idx] = 1
+                        if not fast_mode:
+                            player_2_positions.append(pos)
+                            pos_to_idx[pos] = idx
+                            if max(abs(x), abs(y)) == 4:  # On rim
+                                rim_positions.append((pos, idx, 2))
                     
-                    # Calculate and set distance from center (channel 3)
-                    dist_from_center = max(abs(x), abs(y)) if x * y >= 0 else abs(x) + abs(y)
-                    state[3, idx] = dist_from_center / 4.0  # Normalize by max distance
-                    
-                    # Calculate and set distance from edge (channel 4)
-                    dist_from_edge = 4 - dist_from_center  # Invert distance from center
-                    state[4, idx] = dist_from_edge / 4.0  # Normalize by max distance
-                    
-                    # Only calculate additional features for non-empty positions
-                    if val != 0:
-                        # Count friendly and enemy neighbors (channels 5-6)
-                        friendly_neighbors = 0
-                        enemy_neighbors = 0
-                        for dx, dy in self.directions:
-                            neighbor = (x + dx, y + dy)
-                            if self.is_valid_position(neighbor):
-                                neighbor_val = self.board[neighbor]
-                                if neighbor_val == val:
-                                    friendly_neighbors += 1
-                                elif neighbor_val != 0:  # Not empty and not friendly
-                                    enemy_neighbors += 1
+                    if not fast_mode:
+                        # Distance features (channels 3-4)
+                        dist_from_center = max(abs(x), abs(y)) if x * y >= 0 else abs(x) + abs(y)
+                        state[3, idx] = dist_from_center / 4.0
+                        state[4, idx] = (4 - dist_from_center) / 4.0
                         
-                        state[5, idx] = friendly_neighbors / 6.0  # Max 6 neighbors
-                        state[6, idx] = enemy_neighbors / 6.0
-                        
-                        # Calculate group membership (channel 7)
-                        # Find all groups and check if this position is part of any
-                        player_positions = [(i, j) for i in range(-4, 5) for j in range(-4, 5)
-                                          if self.is_valid_position((i, j)) and self.board[(i, j)] == val]
-                        groups = self._find_marble_groups(player_positions)
-                        max_group_size = 1
-                        for group in groups:
-                            if pos in group:
-                                max_group_size = max(max_group_size, len(group))
-                        state[7, idx] = (max_group_size - 1) / 2.0  # Normalize to [0, 1]
-                        
-                        # Calculate if under threat (channel 8)
-                        # Optimize threat detection based on position type
-                        enemy_val = 3 - val  # Opposite player
-                        is_under_threat = False
-                        
-                        # Check if on outer rim (distance from edge is 0)
-                        if dist_from_edge == 0:
-                            # Determine if it's a tip or side position
-                            # When on the rim, we always have 2 rim neighbors
-                            rim_directions = []  # Store directions of rim neighbors
-                            inward_directions = []  # Store directions pointing inward
-                            
+                        # Neighbor counts (channels 5-6)
+                        if val != 0:
+                            # Count friendly and enemy neighbors (channels 5-6)
+                            friendly_neighbors = 0
+                            enemy_neighbors = 0
                             for dx, dy in self.directions:
                                 neighbor = (x + dx, y + dy)
                                 if self.is_valid_position(neighbor):
-                                    nx, ny = neighbor
-                                    if nx * ny >= 0:
-                                        neighbor_dist = max(abs(nx), abs(ny))
-                                    else:
-                                        neighbor_dist = abs(nx) + abs(ny)
-                                        
-                                    if neighbor_dist == 4:
-                                        rim_directions.append((dx, dy))
-                                    else:
-                                        inward_directions.append((dx, dy))
+                                    neighbor_val = self.board[neighbor]
+                                    if neighbor_val == val:
+                                        friendly_neighbors += 1
+                                    elif neighbor_val != 0:
+                                        enemy_neighbors += 1
                             
-                            # Check rim threats first (2 enemy marbles in line)
-                            if len(inward_directions) == 1:  # It's a tip
-                                # Check both rim directions and the inward direction
-                                for dx, dy in rim_directions + inward_directions:
-                                    back_x, back_y = x + dx, y + dy
-                                    if self.is_valid_position((back_x, back_y)):
-                                        back2_x, back2_y = back_x + dx, back_y + dy
-                                        if (self.is_valid_position((back2_x, back2_y)) and
-                                            self.board[(back_x, back_y)] == enemy_val and
-                                            self.board[(back2_x, back2_y)] == enemy_val):
-                                            is_under_threat = True
-                                            break
-                            else:  # It's a side
-                                # Check both inward directions
-                                for dx, dy in inward_directions[:2]:
-                                    back_x, back_y = x + dx, y + dy
-                                    if self.is_valid_position((back_x, back_y)):
-                                        back2_x, back2_y = back_x + dx, back_y + dy
-                                        if (self.is_valid_position((back2_x, back2_y)) and
-                                            self.board[(back_x, back_y)] == enemy_val and
-                                            self.board[(back2_x, back2_y)] == enemy_val):
-                                            is_under_threat = True
-                                            break
-                            
-                            # If not under rim threat, check for expulsion threats
-                            if not is_under_threat:
-                                # Check for friendly marbles that could be pushed
-                                for dx, dy in inward_directions+rim_directions:
-                                    front_x, front_y = x + dx, y + dy
-                                    if self.board[(front_x, front_y)] == val:
-                                        # Look in the same direction for enemy marbles
-                                        front2_x, front2_y = front_x + dx, front_y + dy
-                                        if self.is_valid_position((front2_x, front2_y)) and self.board[(front2_x, front2_y)] == enemy_val:
-                                            front3_x, front3_y = front2_x + dx, front2_y + dy
-                                            if self.is_valid_position((front3_x, front3_y)) and self.board[(front2_x, front2_y)] == enemy_val:
-                                                front4_x, front4_y = front3_x + dx, front3_y + dy
-                                                if self.is_valid_position((front4_x, front4_y)) and self.board[(front4_x, front4_y)] == enemy_val:
-                                                    is_under_threat = True
-                                                    break
-                        
-                        state[8, idx] = float(is_under_threat)
+                            state[5, idx] = friendly_neighbors / 6.0  # Max 6 neighbors
+                            state[6, idx] = enemy_neighbors / 6.0
                     
                     idx += 1
+        
+        if not fast_mode:
+            # Calculate groups once for each player
+            groups_1 = self._find_marble_groups(player_1_positions)
+            groups_2 = self._find_marble_groups(player_2_positions)
+            
+            # Update group membership (channel 7)
+            for groups, positions in [(groups_1, player_1_positions), (groups_2, player_2_positions)]:
+                for pos in positions:
+                    idx = pos_to_idx[pos]
+                    max_group_size = 1
+                    for group in groups:
+                        if pos in group:
+                            max_group_size = max(max_group_size, len(group))
+                    state[7, idx] = (max_group_size - 1) / 2.0
+            
+            # Calculate threats (channel 8) - only for rim positions
+            for pos, idx, player in rim_positions:
+                x, y = pos
+                enemy_val = 3 - player
+                
+                # Get rim and inward directions
+                rim_dirs = []
+                inward_dirs = []
+                for dx, dy in self.directions:
+                    neighbor = (x + dx, y + dy)
+                    if self.is_valid_position(neighbor):
+                        nx, ny = neighbor
+                        if max(abs(nx), abs(ny)) == 4:
+                            rim_dirs.append((dx, dy))
+                        else:
+                            inward_dirs.append((dx, dy))
+                
+                # Check for threats
+                is_under_threat = False
+                
+                # Check rim threats (2 enemy marbles in line)
+                for dx, dy in rim_dirs + inward_dirs:
+                    back_x, back_y = x + dx, y + dy
+                    if self.is_valid_position((back_x, back_y)):
+                        back2_x, back2_y = back_x + dx, back_y + dy
+                        if (self.is_valid_position((back2_x, back2_y)) and
+                            self.board[(back_x, back_y)] == enemy_val and
+                            self.board[(back2_x, back2_y)] == enemy_val):
+                            is_under_threat = True
+                            break
+                
+                # If not under rim threat, check for expulsion threats
+                if not is_under_threat:
+                    for dx, dy in inward_dirs + rim_dirs:
+                        front_x, front_y = x + dx, y + dy
+                        if self.board[(front_x, front_y)] == player:
+                            # Look for 3 enemy marbles in line
+                            count = 0
+                            curr_x, curr_y = front_x + dx, front_y + dy
+                            while (self.is_valid_position((curr_x, curr_y)) and 
+                                   self.board[(curr_x, curr_y)] == enemy_val):
+                                count += 1
+                                if count == 3:
+                                    is_under_threat = True
+                                    break
+                                curr_x, curr_y = curr_x + dx, curr_y + dy
+                            if is_under_threat:
+                                break
+                
+                state[8, idx] = float(is_under_threat)
         
         return state
 
