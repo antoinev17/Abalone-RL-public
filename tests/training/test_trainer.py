@@ -5,6 +5,7 @@ from types import SimpleNamespace
 from environment.abalone_env import AbaloneEnv
 from training.trainer import PPOTrainer
 import math
+from environment.wrappers import create_env
 
 def test_move_encoding_decoding():
     """Test that moves are correctly encoded and decoded."""
@@ -132,10 +133,18 @@ def test_trajectory_collection():
     config = SimpleNamespace()
     config.environment = SimpleNamespace()
     config.environment.board_size = 9
-    env = AbaloneEnv(config)
-    device = 'cuda' if torch.cuda.is_available() else 'cpu'
-    trainer = PPOTrainer(env, device=device, opponent_type='random')  # Use random opponent for testing
     
+    # Use NNEnvWrapper instead of raw env
+    env = create_env(config, agent_type="nn", fast_mode=False)
+    
+    device = 'cuda' if torch.cuda.is_available() else 'cpu'
+    trainer = PPOTrainer(
+        env=env,
+        device=device,
+        opponent_type='random',
+        state_dim=(9, 61)  # Specify state dimensions
+    )
+
     # Collect a trajectory
     result = trainer.collect_trajectory()
     trajectory = result['trajectory']

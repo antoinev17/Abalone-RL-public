@@ -39,10 +39,13 @@ class HeuristicAgent:
             weights[i] = 1.0 - (distance / 4.0)
         return weights
         
-    def select_action(self, board: AbaloneBoard) -> int:
-        """Select the best move based on heuristic evaluation."""
-        # Get valid moves first
-        valid_moves = board.get_valid_moves(self.player)
+    def select_action(self, board_state):
+        """Select action based on heuristic evaluation."""
+        # Get board state and copy it
+        board_copy = board_state._board.copy()  # Copy the internal board array
+        
+        # Get valid moves for current player
+        valid_moves = board_state.get_valid_moves(self.player)
         if not valid_moves:
             return -1
             
@@ -54,9 +57,6 @@ class HeuristicAgent:
         # Sample from valid_moves and keep both player moves and complete moves
         move_pairs = random.sample(list(valid_moves.items()), moves_to_try)
         
-        # Create a board copy once
-        board_copy = board.board.copy()
-        
         for player_move, complete_move in move_pairs:
             try:
                 # Use environment's move_to_action method
@@ -65,16 +65,13 @@ class HeuristicAgent:
                 # Apply the complete move to see the full effect including pushed marbles
                 for from_pos, to_pos in complete_move:
                     if to_pos is None:  # Marble pushed off the board
-                        board.board[from_pos] = 0
+                        board_copy[from_pos] = 0
                     else:
-                        board.board[to_pos] = board.board[from_pos]
-                        board.board[from_pos] = 0
+                        board_copy[to_pos] = board_copy[from_pos]
+                        board_copy[from_pos] = 0
                 
                 # Evaluate the resulting position
-                score = self._evaluate_position(board)
-                
-                # Restore the board
-                board.board = board_copy.copy()
+                score = self._evaluate_position(board_copy)
                 
                 # Update best move if this is better
                 if score > best_score:
@@ -97,9 +94,9 @@ class HeuristicAgent:
             
         return best_action
     
-    def _evaluate_position(self, board: AbaloneBoard) -> float:
+    def _evaluate_position(self, board_state) -> float:
         """Evaluate the current board position."""
-        state = board.get_state(fast_mode=True)
+        state = board_state
         
         # 1. Material advantage (marble count difference) - most important
         my_marbles = np.sum(state[self.player])
@@ -119,7 +116,7 @@ class HeuristicAgent:
         cohesion_score = 3.0 * self._calculate_cohesion_fast(my_positions)
         
         # 4. Pushing potential - reward positions that can push opponent marbles
-        pushing_score = 3.0 * self._calculate_pushing_potential_fast(board, my_positions, opponent_positions)
+        pushing_score = 3.0 * self._calculate_pushing_potential_fast(board_state, my_positions, opponent_positions)
         
         return material_score + position_score + cohesion_score + pushing_score
     
@@ -146,7 +143,7 @@ class HeuristicAgent:
                     
         return cohesion / 2.0  # Divide by 2 as each connection is counted twice
     
-    def _calculate_pushing_potential_fast(self, board: AbaloneBoard,
+    def _calculate_pushing_potential_fast(self, board_state: AbaloneBoard,
                                         my_positions: List[int],
                                         opponent_positions: List[int]) -> float:
         """Simplified pushing potential calculation."""

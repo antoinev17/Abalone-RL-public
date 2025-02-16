@@ -33,15 +33,18 @@ class AbaloneEnv(gym.Env):
         move_types = 3  # inline and 2 possible broadside orientations
         return directions * max_group_size * possible_positions * move_types
     
-    def reset(self, seed=None):
+    def reset(self, seed=None, fast_mode=False):
         super().reset(seed=seed)
         self.board.initialize_board()
         self.current_player = 1
-        return self._get_observation(), {}
+        return self._get_observation(fast_mode=fast_mode), {}
     
-    def step(self, action):
-        """
-        Execute one time step within the environment.
+    def step(self, action, fast_mode=False):
+        """Execute one time step within the environment.
+        
+        Args:
+            action: The action to take
+            fast_mode: If True, use fast state computation. Default False for backward compatibility.
         """
         # Convert action index to actual move
         move = self._action_to_move(action)
@@ -49,20 +52,20 @@ class AbaloneEnv(gym.Env):
         # Add validation checks
         if not move:
             print(f"Invalid move format from action {action}")
-            return self._get_observation(), -10, True, False, {"invalid_move": True}
+            return self._get_observation(fast_mode=fast_mode), -10, True, False, {"invalid_move": True}
             
         # Check if the move starts with the current player's marble
         start_pos = move[0][0]
         if self.board.board[start_pos] != self.current_player:
             print(f"Invalid move: Starting position {start_pos} does not contain current player's marble")
-            return self._get_observation(), -10, True, False, {"invalid_move": True}
+            return self._get_observation(fast_mode=fast_mode), -10, True, False, {"invalid_move": True}
         
         # Try to make the move
         valid_move = self.board.make_move(move, self.current_player)
         
         if not valid_move:
             print(f"Move {move} was rejected by board.make_move")
-            return self._get_observation(), -10, True, False, {"invalid_move": True}
+            return self._get_observation(fast_mode=fast_mode), -10, True, False, {"invalid_move": True}
         
         # Check for win condition and get winner
         done, winner = self._check_win()
@@ -74,11 +77,15 @@ class AbaloneEnv(gym.Env):
         # Switch players (1 -> 2, 2 -> 1)
         self.current_player = 3 - self.current_player
         
-        return self._get_observation(), reward, done, False, info
+        return self._get_observation(fast_mode=fast_mode), reward, done, False, info
     
-    def _get_observation(self):
-        """Convert board state to observation."""
-        return self.board.get_state()
+    def _get_observation(self, fast_mode=False):
+        """Convert board state to observation.
+        
+        Args:
+            fast_mode: If True, use fast state computation. Default False for backward compatibility.
+        """
+        return self.board.get_state(fast_mode=fast_mode)
     
     def _action_to_move(self, action):
         """Convert action index to actual move coordinates."""

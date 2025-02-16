@@ -663,12 +663,12 @@ class AbaloneBoard:
                             if max(abs(x), abs(y)) == 4:  # On rim
                                 rim_positions.append((pos, idx, 2))
                     
-                    if not fast_mode:
-                        # Distance features (channels 3-4)
-                        dist_from_center = max(abs(x), abs(y)) if x * y >= 0 else abs(x) + abs(y)
-                        state[3, idx] = dist_from_center / 4.0
-                        state[4, idx] = (4 - dist_from_center) / 4.0
-                        
+                    # Distance features (channels 3-4)
+                    dist_from_center = max(abs(x), abs(y)) if x * y >= 0 else abs(x) + abs(y)
+                    state[3, idx] = dist_from_center / 4.0
+                    state[4, idx] = (4 - dist_from_center) / 4.0
+
+                    if not fast_mode:                       
                         # Neighbor counts (channels 5-6)
                         if val != 0:
                             # Count friendly and enemy neighbors (channels 5-6)

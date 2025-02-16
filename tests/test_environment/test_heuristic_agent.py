@@ -25,7 +25,9 @@ class TestHeuristicAgent:
             # Place white marbles
             for pos in positions_white:
                 board.board[pos] = 2
-            return black_agent._evaluate_position(board), white_agent._evaluate_position(board)
+            # Get state instead of passing board
+            state = board.get_state(fast_mode=True)  # We can use fast mode for heuristic
+            return black_agent._evaluate_position(state), white_agent._evaluate_position(state)
         
         def mirror_position(pos):
             """Mirror a position through the center (point symmetry)."""
