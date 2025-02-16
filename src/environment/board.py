@@ -617,7 +617,16 @@ class AbaloneBoard:
                              for faster computation when full features aren't needed.
         
         Returns:
-            np.ndarray: State representation with shape (9, 61)
+            np.ndarray: State representation with shape (9, 61):
+                - Channel 0: Empty spaces
+                - Channel 1: Black marbles
+                - Channel 2: White marbles
+                - Channel 3: Distance from center
+                - Channel 4: Distance from edge
+                - Channel 5: Friendly neighbors
+                - Channel 6: Enemy neighbors
+                - Channel 7: Maximum group size
+                - Channel 8: Under threat
         """
         # Always create a 9-channel state
         state = np.zeros((9, 61), dtype=np.float32)
