@@ -207,9 +207,11 @@ class AbaloneEnv(gym.Env):
                 return -100.0
             else:  # Invalid move
                 return -10.0
-                
-        # Small reward for pushing off opponent marbles
-        return marble_diff * 0.5  # Increase the intermediate reward to make the agent more aggressive
+        else:
+                # Give the marble diff a smaller weight so it’s not too rewarding just to “camp”
+                # Then give a small negative for each step to discourage stalling
+                time_penalty = -0.01
+                return (marble_diff * 0.25) + time_penalty
     
     def _move_to_action(self, move):
         """Convert a move to an action index."""
