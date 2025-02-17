@@ -8,7 +8,7 @@ from environment import AbaloneEnv
 class HeuristicAgent:
     """A smarter agent that uses heuristics to evaluate moves."""
     
-    def __init__(self, player: int):
+    def __init__(self, player: int, max_check_moves: int = 50):
         """Initialize the agent.
         
         Args:
@@ -16,6 +16,7 @@ class HeuristicAgent:
         """
         self.player = player
         self.opponent = 3 - player
+        self.max_check_moves = max_check_moves
         
         # Position weights for board evaluation (center positions are worth more)
         self.position_weights = self._initialize_position_weights()
@@ -49,10 +50,10 @@ class HeuristicAgent:
         if not valid_moves:
             return -1
             
-        # Try up to 20 random valid moves instead of all possible moves
+        # Try up to max_check_moves random valid moves instead of all possible moves
         best_action = None
         best_score = float('-inf')
-        moves_to_try = min(50, len(valid_moves))
+        moves_to_try = min(self.max_check_moves, len(valid_moves))
         
         # Sample from valid_moves and keep both player moves and complete moves
         move_pairs = random.sample(list(valid_moves.items()), moves_to_try)
