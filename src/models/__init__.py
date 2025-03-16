@@ -1,3 +1,7 @@
-from .neural_net import AbaloneNet
+# Comment out or remove the problematic import
+# from .neural_net import AbaloneNet
 
-__all__ = ['AbaloneNet']
+# Import what's actually available instead
+from .neural_net import PolicyNetwork, ValueNetwork
+
+__all__ = ['PolicyNetwork', 'ValueNetwork']

@@ -5,7 +5,7 @@ from types import SimpleNamespace
 from environment.abalone_env import AbaloneEnv
 from training.trainer import PPOTrainer
 import math
-from environment.wrappers import create_env
+from environment.wrappers import create_env, GNNEnvWrapper, NNEnvWrapper
 
 def test_move_encoding_decoding():
     """Test that moves are correctly encoded and decoded."""
@@ -174,4 +174,172 @@ def test_trajectory_collection():
     assert 'episode_reward' in result
     assert 'avg_episode_length' in result
     assert 'black_wins' in result
-    assert 'white_wins' in result 
+    assert 'white_wins' in result
+
+@pytest.mark.parametrize("agent_type,wrapper_class", [
+    ("nn", NNEnvWrapper),
+    ("gnn", GNNEnvWrapper)
+])
+def test_trainer_initialization(agent_type, wrapper_class):
+    """Test that both NN and GNN trainers initialize correctly."""
+    config = SimpleNamespace()
+    config.environment = SimpleNamespace()
+    config.environment.board_size = 9
+    
+    # Create appropriate environment wrapper
+    env = create_env(config, agent_type=agent_type)
+    
+    # Verify correct wrapper type
+    assert isinstance(env, wrapper_class), f"Wrong wrapper type for {agent_type}"
+    
+    # Initialize trainer
+    device = 'cuda' if torch.cuda.is_available() else 'cpu'
+    trainer = PPOTrainer(
+        env=env,
+        device=device,
+        opponent_type='random',
+        buffer_size=128  # Small buffer for testing
+    )
+    
+    # Check that is_gnn flag is set correctly
+    assert trainer.is_gnn == (agent_type == "gnn"), "is_gnn flag set incorrectly"
+    
+    # Check that the correct networks are initialized
+    if agent_type == "gnn":
+        # Create a sample graph input to test GNN processing capability
+        state, _ = env.reset()
+        graph_state = env.state_to_graph(state)
+        
+        # Convert to tensors
+        graph_input = {
+            'node_features': torch.FloatTensor(graph_state['node_features']).to(device),
+            'edge_index': torch.LongTensor(graph_state['edge_index']).to(device),
+            'edge_attr': torch.FloatTensor(graph_state['edge_attr']).to(device)
+        }
+        
+        # Verify the model can process graph input
+        with torch.no_grad():
+            try:
+                output = trainer.policy(graph_input)
+                assert output.shape[1] == trainer.policy.action_dim, "GNN output has wrong shape"
+            except Exception as e:
+                pytest.fail(f"GNN policy failed to process graph input: {e}")
+    else:
+        # Standard networks should be initialized with correct input dimensions
+        assert trainer.policy.input_dim == 9*61, "Wrong input dimension for NN policy"
+
+@pytest.mark.parametrize("agent_type", ["nn", "gnn"])
+def test_state_processing(agent_type):
+    """Test state processing works correctly for both agent types."""
+    config = SimpleNamespace()
+    config.environment = SimpleNamespace()
+    config.environment.board_size = 9
+    
+    # Create appropriate environment wrapper
+    env = create_env(config, agent_type=agent_type)
+    
+    # Initialize trainer
+    device = 'cuda' if torch.cuda.is_available() else 'cpu'
+    trainer = PPOTrainer(
+        env=env,
+        device=device,
+        opponent_type='random'
+    )
+    
+    # Reset environment to get initial state
+    state, _ = env.reset()
+    
+    # Process state according to agent type
+    if agent_type == "gnn":
+        # For GNN, convert to graph format
+        graph_state = env.state_to_graph(state)
+        graph_state = {
+            'node_features': torch.FloatTensor(graph_state['node_features']).to(device),
+            'edge_index': torch.LongTensor(graph_state['edge_index']).to(device),
+            'edge_attr': torch.FloatTensor(graph_state['edge_attr']).to(device)
+        }
+        
+        # Check that policy can process this state
+        with torch.no_grad():
+            action_probs = trainer.policy(graph_state)
+            value = trainer.value(graph_state)
+    else:
+        # For standard NN, convert to tensor
+        state_tensor = torch.FloatTensor(state).reshape(-1).unsqueeze(0).to(device)
+        
+        # Check that policy can process this state
+        with torch.no_grad():
+            action_probs = trainer.policy(state_tensor)
+            value = trainer.value(state_tensor)
+    
+    # Verify outputs
+    assert action_probs.shape[1] == trainer.policy.action_dim, "Wrong action probability shape"
+    assert not torch.isnan(action_probs).any(), "NaN values in action probabilities"
+    assert not torch.isnan(value).any(), "NaN values in value"
+
+@pytest.mark.parametrize("agent_type", ["nn", "gnn"])
+def test_collect_trajectory(agent_type):
+    """Test trajectory collection for both agent types."""
+    config = SimpleNamespace()
+    config.environment = SimpleNamespace()
+    config.environment.board_size = 9
+    
+    # Create appropriate environment wrapper
+    env = create_env(config, agent_type=agent_type)
+    
+    # Initialize trainer
+    device = 'cuda' if torch.cuda.is_available() else 'cpu'
+    trainer = PPOTrainer(
+        env=env,
+        device=device,
+        opponent_type='random',
+        buffer_size=128  # Small buffer for testing
+    )
+    
+    # Collect trajectories with limited steps
+    result = trainer.collect_trajectory(max_steps=10)
+    
+    # Verify basic trajectory structure
+    assert 'trajectory' in result, "Missing trajectory in result"
+    assert 'episodes_completed' in result, "Missing episodes_completed in result"
+    assert len(result['trajectory']) > 0, "Empty trajectory"
+    
+    # Check buffer was updated
+    assert trainer.buffer.ptr > 0, "Buffer wasn't updated"
+    
+    # Check that we can run an update step
+    update_result = trainer.update(batch_size=8, epochs=1)
+    
+    # Verify update results
+    assert 'policy_loss' in update_result, "Missing policy_loss in update result"
+    assert 'value_loss' in update_result, "Missing value_loss in update result"
+    assert not math.isnan(update_result['policy_loss']), "NaN in policy loss"
+    assert not math.isnan(update_result['value_loss']), "NaN in value loss"
+
+@pytest.mark.parametrize("agent_type", ["nn", "gnn"])
+def test_self_play(agent_type):
+    """Test that self-play works for both agent types."""
+    config = SimpleNamespace()
+    config.environment = SimpleNamespace()
+    config.environment.board_size = 9
+    
+    # Create appropriate environment wrapper
+    env = create_env(config, agent_type=agent_type)
+    
+    # Initialize trainer
+    device = 'cuda' if torch.cuda.is_available() else 'cpu'
+    trainer = PPOTrainer(
+        env=env,
+        device=device,
+        opponent_type='self',  # Use self-play opponent
+        buffer_size=128  # Small buffer for testing
+    )
+    
+    # Collect trajectories with limited steps
+    result = trainer.collect_trajectory(max_steps=10)
+    
+    # Verify trajectory collection worked
+    assert len(result['trajectory']) > 0, "Failed to collect trajectory in self-play"
+    
+    # Check that self-play opponent used the correct type of processing
+    assert trainer.opponent.is_gnn == (agent_type == "gnn"), "Wrong opponent type" 
