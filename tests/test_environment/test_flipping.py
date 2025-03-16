@@ -1,6 +1,6 @@
 import numpy as np
 import pytest
-from src.environment.abalone_env import AbaloneEnv
+from environment.abalone_env import AbaloneEnv
 from types import SimpleNamespace
 
 def test_flip_state_for_player_2():

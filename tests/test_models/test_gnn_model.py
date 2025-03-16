@@ -1,25 +1,27 @@
 import numpy as np
 import torch
 import pytest
-from models.gnn_model import GINConv, AbaloneGNN, AbaloneGNNAgent
-from models.graph_builder import AbaloneGraphBuilder
+from models.gnn_model import GNNPolicyNetwork, GNNValueNetwork, create_gnn_networks
+from models.graph_builder import AbaloneGraphBuilder, GINConvWithEdgeFeatures
 
 
-def test_gin_conv_layer():
-    """Test the GIN convolutional layer."""
+def test_gnn_conv_layer():
+    """Test the GIN convolutional layer with edge features."""
     # Create a simple GIN layer
-    input_dim = 8
+    node_dim = 8
+    edge_dim = 6
     output_dim = 16
-    gin_layer = GINConv(input_dim, output_dim)
+    gin_layer = GINConvWithEdgeFeatures(node_dim, edge_dim, output_dim)
     
     # Create a small test graph
     num_nodes = 5
-    node_features = torch.randn(num_nodes, input_dim)
+    node_features = torch.randn(num_nodes, node_dim)
     edge_index = torch.tensor([[0, 1, 1, 2, 2, 3, 4], 
                                [1, 0, 2, 1, 3, 2, 3]], dtype=torch.long)
+    edge_attr = torch.randn(edge_index.size(1), edge_dim)
     
     # Forward pass
-    output = gin_layer(node_features, edge_index)
+    output = gin_layer(node_features, edge_index, edge_attr)
     
     # Check output shape
     assert output.shape == (num_nodes, output_dim)
@@ -29,83 +31,128 @@ def test_gin_conv_layer():
     assert not torch.isinf(output).any()
 
 
-def test_gnn_model_initialization():
-    """Test that the GNN model initializes correctly."""
+def test_gnn_policy_initialization():
+    """Test that the GNN policy network initializes correctly."""
     # Create model
-    model = AbaloneGNN(node_input_dim=8, hidden_dim=64, num_layers=3)
+    model = GNNPolicyNetwork(node_input_dim=8, hidden_dim=64, num_layers=3)
     
     # Check model structure
     assert len(model.gnn_layers) == 3
     assert len(model.layer_norms) == 3
     assert isinstance(model.policy_head, torch.nn.Sequential)
+
+
+def test_gnn_value_initialization():
+    """Test that the GNN value network initializes correctly."""
+    # Create model
+    model = GNNValueNetwork(node_input_dim=8, hidden_dim=64, num_layers=3)
+    
+    # Check model structure
+    assert len(model.gnn_layers) == 3
+    assert len(model.layer_norms) == 3
     assert isinstance(model.value_head, torch.nn.Sequential)
 
 
-def test_gnn_forward_pass():
-    """Test that the forward pass works with correct shapes."""
+def test_gnn_policy_forward_pass():
+    """Test that the policy forward pass works with correct shapes."""
     # Create model
-    model = AbaloneGNN(node_input_dim=8, hidden_dim=64, num_layers=3)
+    model = GNNPolicyNetwork(node_input_dim=8, hidden_dim=64, num_layers=3)
+    model.setup_graph_components('cpu')
     
     # Create graph builder to get a realistic edge index
     graph_builder = AbaloneGraphBuilder()
     
-    # Create dummy node features (batch_size=1)
+    # Create dummy node features
     node_features = torch.randn(graph_builder.num_nodes, 8)
-    edge_index = graph_builder.edge_index
-    edge_attr = graph_builder.edge_features  # Add edge features
+    
+    # Use clone().detach() instead of torch.tensor() to avoid warnings
+    edge_index = graph_builder.edge_index.clone().detach().to(dtype=torch.long)
+    edge_attr = graph_builder.edge_features.clone().detach().to(dtype=torch.float)
+    
+    # Package graph data as a dictionary
+    graph_data = {
+        'node_features': node_features,
+        'edge_index': edge_index,
+        'edge_attr': edge_attr
+    }
     
     # Forward pass
-    action_probs, state_value = model(node_features, edge_index, edge_attr)  # Include edge_attr
+    action_probs = model(graph_data)
     
     # Check output shapes
     assert action_probs.shape == (1, model.action_dim)
-    assert state_value.shape == (1, 1)
     
     # Check action probabilities sum to 1 and are non-negative
     assert torch.isclose(action_probs.sum(), torch.tensor(1.0))
     assert torch.all(action_probs >= 0)
 
 
-def test_gnn_with_batching():
-    """Test that the GNN handles batched inputs correctly."""
+def test_gnn_value_forward_pass():
+    """Test that the value forward pass works with correct shapes."""
     # Create model
-    model = AbaloneGNN(node_input_dim=8, hidden_dim=64, num_layers=3)
+    model = GNNValueNetwork(node_input_dim=8, hidden_dim=64, num_layers=3)
+    model.setup_graph_components('cpu')
+    
+    # Create graph builder to get a realistic edge index
+    graph_builder = AbaloneGraphBuilder()
+    
+    # Create dummy node features
+    node_features = torch.randn(graph_builder.num_nodes, 8)
+    
+    # Use clone().detach() instead of torch.tensor() to avoid warnings
+    edge_index = graph_builder.edge_index.clone().detach().to(dtype=torch.long)
+    edge_attr = graph_builder.edge_features.clone().detach().to(dtype=torch.float)
+    
+    # Package graph data as a dictionary
+    graph_data = {
+        'node_features': node_features,
+        'edge_index': edge_index,
+        'edge_attr': edge_attr
+    }
+    
+    # Forward pass
+    state_value = model(graph_data)
+    
+    # Check output shapes
+    assert state_value.shape == (1, 1)
+    
+    # Check that output values are reasonable (not NaN or inf)
+    assert not torch.isnan(state_value).any()
+    assert not torch.isinf(state_value).any()
+
+
+def test_gnn_policy_with_batching():
+    """Test that the GNN policy handles batched inputs correctly."""
+    # Create model
+    model = GNNPolicyNetwork(node_input_dim=8, hidden_dim=64, num_layers=3)
+    model.setup_graph_components('cpu')
     
     # Create graph builder
     graph_builder = AbaloneGraphBuilder()
     
-    # Create two dummy states
-    dummy_state1 = np.zeros((9, 61), dtype=np.float32)
-    dummy_state2 = np.zeros((9, 61), dtype=np.float32)
+    # Create two dummy state dicts (mimicking environment output)
+    node_features1 = torch.randn(graph_builder.num_nodes, 8)
+    node_features2 = torch.randn(graph_builder.num_nodes, 8)
     
-    # Set some values to make the states different
-    center_idx = graph_builder.board._coord_to_index((0, 0))
-    neighbor_idx = graph_builder.board._coord_to_index((1, 0))
+    # Create a batch
+    batch_states = [
+        {
+            'node_features': node_features1,
+            'edge_index': graph_builder.edge_index,
+            'edge_attr': graph_builder.edge_features
+        },
+        {
+            'node_features': node_features2,
+            'edge_index': graph_builder.edge_index,
+            'edge_attr': graph_builder.edge_features
+        }
+    ]
     
-    dummy_state1[0, center_idx] = 1.0
-    dummy_state2[1, center_idx] = 1.0
-    
-    # Set distance values for both states
-    for state in [dummy_state1, dummy_state2]:
-        for pos in graph_builder.valid_positions:
-            idx = graph_builder.board._coord_to_index(pos)
-            dist_to_center = (abs(pos[0]) + abs(pos[1]) + abs(-pos[0]-pos[1])) / 8.0
-            dist_to_border = 1.0 - dist_to_center
-            state[3, idx] = dist_to_center
-            state[4, idx] = dist_to_border
-    
-    # Create batch
-    batch_states = np.stack([dummy_state1, dummy_state2], axis=0)
-    
-    # Convert to batch graph (now returns 4 values including edge_attr)
-    node_features, edge_index, edge_attr, batch = graph_builder.batch_state_to_graph(batch_states)
-    
-    # Forward pass
-    action_probs, state_values = model(node_features, edge_index, edge_attr, batch)  # Include edge_attr
+    # Forward pass using __call__ method to handle batching
+    action_probs = model(batch_states)
     
     # Check output shapes
     assert action_probs.shape == (2, model.action_dim)
-    assert state_values.shape == (2, 1)
     
     # Check action probabilities
     assert torch.allclose(action_probs.sum(dim=1), torch.ones(2))
@@ -115,22 +162,33 @@ def test_gnn_with_batching():
 def test_gnn_with_action_masking():
     """Test that the GNN handles action masking correctly."""
     # Create model
-    model = AbaloneGNN(node_input_dim=8, hidden_dim=64, num_layers=3, action_dim=100)
+    action_dim = 100
+    model = GNNPolicyNetwork(node_input_dim=8, hidden_dim=64, num_layers=3, action_dim=action_dim)
+    model.setup_graph_components('cpu')
     
     # Create graph builder
     graph_builder = AbaloneGraphBuilder()
     
     # Create dummy node features
     node_features = torch.randn(graph_builder.num_nodes, 8)
-    edge_index = graph_builder.edge_index
-    edge_attr = graph_builder.edge_features  # Add edge features
+    
+    # Use clone().detach() instead of torch.tensor() to avoid warnings
+    edge_index = graph_builder.edge_index.clone().detach().to(dtype=torch.long)
+    edge_attr = graph_builder.edge_features.clone().detach().to(dtype=torch.float)
+    
+    # Package graph data as a dictionary
+    graph_data = {
+        'node_features': node_features,
+        'edge_index': edge_index,
+        'edge_attr': edge_attr
+    }
     
     # Create action mask (only first 10 actions are valid)
-    valid_actions = torch.zeros(1, 100, dtype=torch.bool)
+    valid_actions = torch.zeros(1, action_dim, dtype=torch.bool)
     valid_actions[0, :10] = True
     
     # Forward pass with mask
-    action_probs, _ = model(node_features, edge_index, edge_attr, valid_actions=valid_actions)  # Include edge_attr
+    action_probs = model(graph_data, valid_actions=valid_actions)
     
     # Check that only valid actions have non-zero probabilities
     assert torch.all(action_probs[0, 10:] == 0)
@@ -138,44 +196,21 @@ def test_gnn_with_action_masking():
     assert torch.isclose(action_probs.sum(), torch.tensor(1.0))
 
 
-def test_gnn_agent_creation():
-    """Test that the GNN agent initializes correctly."""
-    # Create agent
-    agent = AbaloneGNNAgent()
+def test_create_gnn_networks():
+    """Test the factory function for creating GNN networks."""
+    # Create policy and value networks
+    policy, value = create_gnn_networks(action_dim=100, hidden_dim=64, device='cpu')
     
-    # Check agent properties
-    assert hasattr(agent, 'gnn')
-    assert hasattr(agent, 'graph_builder')
-    assert agent.gnn.eval()  # Should be in evaluation mode
-
-
-def test_gnn_agent_select_action():
-    """Test that the GNN agent can select actions."""
-    # Create agent
-    agent = AbaloneGNNAgent()
+    # Check types
+    assert isinstance(policy, GNNPolicyNetwork)
+    assert isinstance(value, GNNValueNetwork)
     
-    # Create dummy state
-    dummy_state = np.zeros((9, 61), dtype=np.float32)
+    # Check action dimension
+    assert policy.action_dim == 100
     
-    # Set some state values
-    graph_builder = agent.graph_builder
-    center_idx = graph_builder.board._coord_to_index((0, 0))
-    dummy_state[0, center_idx] = 1.0  # Black at center
-    
-    # Set distance values
-    for pos in graph_builder.valid_positions:
-        idx = graph_builder.board._coord_to_index(pos)
-        dist_to_center = (abs(pos[0]) + abs(pos[1]) + abs(-pos[0]-pos[1])) / 8.0
-        dist_to_border = 1.0 - dist_to_center
-        dummy_state[3, idx] = dist_to_center
-        dummy_state[4, idx] = dist_to_border
-    
-    # Get action
-    action = agent.select_action(dummy_state)
-    
-    # Check that the action is an integer
-    assert isinstance(action, int)
-    assert 0 <= action < agent.gnn.action_dim
+    # Check device
+    assert next(policy.parameters()).device.type == 'cpu'
+    assert next(value.parameters()).device.type == 'cpu'
 
 
 if __name__ == '__main__':
