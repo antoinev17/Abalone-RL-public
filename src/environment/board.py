@@ -456,7 +456,6 @@ class AbaloneBoard:
         for pos in white_positions:
             self.board[pos] = 2
     
-
     def is_valid_position(self, pos: Tuple[int, int]) -> bool:
         if pos is None:  # Handle expulsion moves
             return False
@@ -827,7 +826,6 @@ class AbaloneBoard:
             
         return True
 
-
     def empty_board(self) -> None:
         """Reset the board to empty state (all zeros)."""
         self._board = np.zeros((self.size, self.size), dtype=np.int8)
@@ -845,8 +843,6 @@ class AbaloneBoard:
         """Get all valid broadside moves for a group."""
         board_helper = _BoardHelper(self._board)
         return _get_broadside_moves_helper(group, self._board, board_helper)
-    
- 
     
     def flip_state_for_player_2(self, state):
         """

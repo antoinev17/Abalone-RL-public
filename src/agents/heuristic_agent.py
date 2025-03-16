@@ -201,16 +201,3 @@ class HeuristicAgent:
             x_offset = x - (-4)
             
         return row_start + x_offset 
-
-    def get_next_action(self, env):
-        """Get next action using heuristic evaluation.
-        
-        Args:
-            env: The game environment
-        
-        Returns:
-            tuple: Selected action
-        """
-        # Get state in fast mode since we only need basic features
-        state = env.board.get_state(fast_mode=True)
-        # ... rest of the method remains the same ... 
