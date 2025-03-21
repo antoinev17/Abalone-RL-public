@@ -236,17 +236,21 @@ class GINConvWithEdgeFeatures(nn.Module):
         self.aggregation = aggregation
         self.eps = nn.Parameter(torch.zeros(1))
         
-        # Combined message MLP to process concatenated node+edge features
+        # Enhanced message MLP with wider hidden layer
+        message_hidden_dim = 4 * node_dim  # Expand to 4x for higher expressivity
         self.message_mlp = nn.Sequential(
-            nn.Linear(node_dim + edge_dim, node_dim),
+            nn.Linear(node_dim + edge_dim, message_hidden_dim),
+            nn.ReLU(),
+            nn.Linear(message_hidden_dim, node_dim),
             nn.ReLU()
         )
         
-        # Node transformation MLP
+        # Enhanced node transformation MLP with wider hidden layer
+        node_hidden_dim = 2 * output_dim
         self.node_mlp = nn.Sequential(
-            nn.Linear(node_dim, 2 * output_dim),
+            nn.Linear(node_dim, node_hidden_dim),
             nn.ReLU(),
-            nn.Linear(2 * output_dim, output_dim)
+            nn.Linear(node_hidden_dim, output_dim)
         )
     
     def forward(self, x: torch.Tensor, edge_index: torch.Tensor, edge_attr: torch.Tensor) -> torch.Tensor:
