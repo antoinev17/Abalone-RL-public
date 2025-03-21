@@ -8,7 +8,7 @@ from environment import AbaloneEnv
 class HeuristicAgent:
     """A smarter agent that uses heuristics to evaluate moves."""
     
-    def __init__(self, player: int, max_check_moves: int = 20):
+    def __init__(self, player: int, max_check_moves: int = 50):
         """Initialize the agent.
         
         Args:
@@ -40,11 +40,9 @@ class HeuristicAgent:
             weights[i] = 1.0 - (distance / 4.0)
         return weights
         
-    def select_action(self, board_state):
+    def select_action(self, board_state: AbaloneBoard):
         """Select action based on heuristic evaluation."""
-        # Get board state and copy it
-        board_copy = board_state._board.copy()  # Copy the internal board array
-        
+   
         # Get valid moves for current player
         valid_moves = board_state.get_valid_moves(self.player)
         if not valid_moves:
@@ -60,6 +58,9 @@ class HeuristicAgent:
         
         for player_move, complete_move in move_pairs:
             try:
+                # Reset board_copy to original state before each move evaluation
+                board_copy = board_state._board.copy()
+                
                 # Use environment's move_to_action method
                 encoded_action = self.env._move_to_action(player_move)
                 
