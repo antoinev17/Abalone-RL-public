@@ -8,7 +8,7 @@ from environment import AbaloneEnv
 class HeuristicAgent:
     """A smarter agent that uses heuristics to evaluate moves."""
     
-    def __init__(self, player: int, max_check_moves: int = 100):
+    def __init__(self, player: int, max_check_moves: int = 20):
         """Initialize the agent.
         
         Args:
