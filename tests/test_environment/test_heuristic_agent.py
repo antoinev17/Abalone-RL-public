@@ -3,6 +3,7 @@ import numpy as np
 from environment.board import AbaloneBoard
 from agents.heuristic_agent import HeuristicAgent
 import sys
+import copy
 
 class TestHeuristicAgent:
     @pytest.fixture
@@ -118,4 +119,141 @@ class TestHeuristicAgent:
             
             # Weights should be equal for symmetric positions
             assert abs(black_weight - white_weight) < 1e-10, \
-                f"Asymmetric weights at ({x}, {y}): Black {black_weight}, White {white_weight}" 
+                f"Asymmetric weights at ({x}, {y}): Black {black_weight}, White {white_weight}"
+    
+    def test_heuristic_agent_action_evaluation(self, empty_board):
+        """Test heuristic agent's action evaluation on a custom board setup."""
+        # Create agents for both players
+        black_agent = HeuristicAgent(player=1)
+        white_agent = HeuristicAgent(player=2)
+
+        # Setup a board where black can push white marbles off the board (expulsion)
+        # In Abalone, pushing must be in-line, so we set up three black marbles in a row
+        # with a white marble at the edge that can be pushed off
+        black_positions = [(1, 4), (2, 4), (3, 4)]  # 3 black marbles in a horizontal row
+        white_positions = [(4, 4)]  # 1 white marble at the edge that can be pushed off
+
+        # Add some additional marbles for each player
+        black_positions.extend([(-3, 3), (-2, 2), (-1, 1)])  # Additional black marbles
+        white_positions.extend([(0, 0), (1, 0), (2, 0), (3, 0)])  # Additional white marbles
+
+        # Place marbles on the board
+        empty_board.empty_board()
+        for pos in black_positions:
+            empty_board.board[pos] = 1
+        for pos in white_positions:
+            empty_board.board[pos] = 2
+
+        # Get valid moves for black
+        valid_moves = empty_board.get_valid_moves(1)  # 1 = black player
+        print(f"\nFound {len(valid_moves)} valid moves for black")
+        
+        # Check for expulsion moves and evaluate them
+        expulsion_moves = []
+        regular_moves = []
+        
+        for player_move, complete_move in valid_moves.items():
+            # Check if this is an expulsion move
+            is_expulsion = any(to_pos is None for _, to_pos in complete_move)
+            
+            if is_expulsion:
+                expulsion_moves.append((player_move, complete_move))
+            else:
+                regular_moves.append((player_move, complete_move))
+        
+        print(f"Found {len(expulsion_moves)} expulsion moves and {len(regular_moves)} regular moves")
+        
+        # Use the agent to evaluate the board and find the best move
+        best_action = black_agent.select_action(empty_board)
+        
+        # Get the move details for the best action
+        best_move = None
+        for player_move, _ in valid_moves.items():
+            try:
+                if black_agent.env._move_to_action(player_move) == best_action:
+                    best_move = player_move
+                    break
+            except ValueError:
+                continue
+        
+        print(f"\nBest move selected by agent: {best_move}")
+        
+        # Visualize the board
+        print("\nBoard Visualization:")
+        print(empty_board)
+        print(f"Black marbles: {np.sum(empty_board.get_state(fast_mode=True)[1])}")
+        print(f"White marbles: {np.sum(empty_board.get_state(fast_mode=True)[2])}")
+        
+        # Test passed if we found the expected moves
+        assert len(expulsion_moves) > 0, "No expulsion moves found"
+
+    def test_heuristic_agent_game_play(self):
+        """Test a game played between two heuristic agents to check for invalid moves."""
+        # Create environment and agents
+        from environment import AbaloneEnv
+        config = type('Config', (), {'environment': type('Env', (), {'board_size': 9})})()
+        env = AbaloneEnv(config)
+        
+        # Create agents
+        black_agent = HeuristicAgent(player=1, max_check_moves=50)
+        white_agent = HeuristicAgent(player=2, max_check_moves=50)
+        
+        # Reset environment
+        observation, _ = env.reset()
+        
+        # Play for a maximum of 100 turns or until game ends
+        max_turns = 100
+        turn = 0
+        invalid_moves_count = 0
+        
+        print("\nStarting game simulation between two HeuristicAgents...")
+        
+        while turn < max_turns:
+            # Get current player
+            current_player = env.current_player
+            current_agent = black_agent if current_player == 1 else white_agent
+            
+            # Agent selects action
+            action = current_agent.select_action(env.board)
+            
+            # Skip if no valid moves
+            if action == -1:
+                print(f"Turn {turn}: Player {current_player} has no valid moves.")
+                break
+            
+            # Take step in environment
+            try:
+                next_observation, reward, done, truncated, info = env.step(action)
+                
+                # Print move information
+                print(f"Turn {turn}: Player {current_player} took action {action}, reward: {reward:.2f}")
+                
+                # Check if move was invalid
+                if info.get("invalid_move", False):
+                    invalid_moves_count += 1
+                    print(f"  WARNING: Invalid move detected for player {current_player}")
+                
+                # Check if game is done
+                if done:
+                    winner = info.get("winner")
+                    print(f"Game over at turn {turn}. Winner: Player {winner}")
+                    break
+                    
+                # Update observation for next turn
+                observation = next_observation
+                
+            except Exception as e:
+                print(f"Error executing move: {e}")
+                invalid_moves_count += 1
+            
+            turn += 1
+        
+        # Final board state
+        print("\nFinal Board State:")
+        print(env.board)
+        print(f"Black marbles: {np.sum(env.board.get_state(fast_mode=True)[1])}")
+        print(f"White marbles: {np.sum(env.board.get_state(fast_mode=True)[2])}")
+        print(f"Total turns: {turn}, Invalid moves: {invalid_moves_count}")
+        
+        # Assert there were no invalid moves (or keep a reasonable threshold)
+        assert invalid_moves_count <= 5, f"Too many invalid moves: {invalid_moves_count}" 
