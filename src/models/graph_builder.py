@@ -56,8 +56,8 @@ class AbaloneGraphBuilder:
     def _build_edge_index_with_features(self) -> Tuple[torch.Tensor, torch.Tensor]:
         """
         Build edge index tensor with edge features for PyTorch Geometric.
-        Edge features encode the direction of the connection, which is crucial
-        for identifying lines of marbles in Abalone.
+        Edge features encode the direction of the connection.
+        Only allows edges from out-of-bounds to valid positions, not vice versa.
         
         Returns:
             Tuple of:
@@ -69,7 +69,7 @@ class AbaloneGraphBuilder:
         edge_targets = []
         edge_features = []
         
-        # For each valid position, add edges to all neighbors
+        # For each valid position, add edges to valid neighbors only
         for pos in self.valid_positions:
             pos_idx = self.position_to_index[pos]
             
@@ -77,16 +77,20 @@ class AbaloneGraphBuilder:
             for direction in self.directions:
                 neighbor = (pos[0] + direction[0], pos[1] + direction[1])
                 
-                # If neighbor is valid, connect to it; otherwise, connect to out-of-bounds node
+                # Only add edge if neighbor is valid (no edges to out-of-bounds)
                 if self.board.is_valid_position(neighbor):
                     neighbor_idx = self.position_to_index[neighbor]
+                    # Add edge and its direction encoding
+                    edge_sources.append(pos_idx)
+                    edge_targets.append(neighbor_idx)
+                    edge_features.append(self.direction_encodings[direction])
                 else:
-                    neighbor_idx = self.out_of_bounds_idx
-                
-                # Add edge and its direction encoding
-                edge_sources.append(pos_idx)
-                edge_targets.append(neighbor_idx)
-                edge_features.append(self.direction_encodings[direction])
+                    # Add edge FROM out-of-bounds TO this position
+                    # Using opposite direction for the edge feature
+                    opp_direction = (-direction[0], -direction[1])
+                    edge_sources.append(self.out_of_bounds_idx)
+                    edge_targets.append(pos_idx)
+                    edge_features.append(self.direction_encodings[opp_direction])
         
         # Create and return the edge index tensor and edge features
         edge_index = torch.tensor([edge_sources, edge_targets], dtype=torch.long)
