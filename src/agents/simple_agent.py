@@ -33,7 +33,9 @@ class SimpleRandomAgent:
         # Try random actions until we find a valid one
         max_attempts = 1000  # Prevent infinite loop
         attempts = 0
-        
+
+        valid_moves = board.get_valid_moves(self.player)
+
         while attempts < max_attempts:
             # Select a random action
             action = random.randint(0, total_actions - 1)
@@ -42,7 +44,6 @@ class SimpleRandomAgent:
             move = self._action_to_move(action, board)
             
             # Check if the move is valid for the current player
-            valid_moves = board.get_valid_moves(self.player)
             if move and tuple(move) in valid_moves:
                 return action
                 

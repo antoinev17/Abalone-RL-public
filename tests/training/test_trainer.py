@@ -6,6 +6,11 @@ from environment.abalone_env import AbaloneEnv
 from training.trainer import PPOTrainer
 import math
 from environment.wrappers import create_env, GNNEnvWrapper, NNEnvWrapper
+from models.gnn_model import state_to_graph
+
+def create_environment(config, agent_type=None):
+    """Create an AbaloneEnv instance."""
+    return AbaloneEnv(config)
 
 def test_move_encoding_decoding():
     """Test that moves are correctly encoded and decoded."""
@@ -342,4 +347,8 @@ def test_self_play(agent_type):
     assert len(result['trajectory']) > 0, "Failed to collect trajectory in self-play"
     
     # Check that self-play opponent used the correct type of processing
-    assert trainer.opponent.is_gnn == (agent_type == "gnn"), "Wrong opponent type" 
+    assert trainer.opponent.is_gnn == (agent_type == "gnn"), "Wrong opponent type"
+
+# Set up environment
+config = type('Config', (), {'environment': type('Env', (), {'board_size': 9})})()
+env = create_environment(config) 

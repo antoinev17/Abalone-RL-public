@@ -41,7 +41,7 @@ class AbaloneEnv(gym.Env):
         move_types = 3  # inline and 2 possible broadside orientations
         return directions * max_group_size * possible_positions * move_types
     
-    def reset(self, seed=None, fast_mode=False):
+    def reset(self, seed=None, fast_mode=True):
         super().reset(seed=seed)
         self.board.initialize_board()
         self.current_player = 1
@@ -53,14 +53,14 @@ class AbaloneEnv(gym.Env):
             'edge_progress': 0
         }
         
-        return self._get_observation(fast_mode=fast_mode), {}
+        return self._get_observation(fast_mode=True), {}
     
-    def step(self, action, fast_mode=False):
+    def step(self, action, fast_mode=True):
         """Execute one time step within the environment.
         
         Args:
             action: The action to take
-            fast_mode: If True, use fast state computation. Default False for backward compatibility.
+            fast_mode: If True, use fast state computation. Default True for performance.
         """
         # Convert action index to actual move
         move = self._action_to_move(action)
@@ -132,7 +132,7 @@ class AbaloneEnv(gym.Env):
         # Switch players (1 -> 2, 2 -> 1)
         self.current_player = 3 - self.current_player
         
-        return self._get_observation(fast_mode=fast_mode), reward, done, False, info
+        return self._get_observation(fast_mode=True), reward, done, False, info
     
     def _get_observation(self, fast_mode=False):
         """Convert board state to observation.

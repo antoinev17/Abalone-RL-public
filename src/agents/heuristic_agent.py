@@ -76,10 +76,10 @@ class HeuristicAgent:
         if not self.seen_states:
             self.seen_states = set()
 
-        # Get valid moves for current player
+        # Get valid moves and actions
         valid_moves = board_state.get_valid_moves(self.player)
         if not valid_moves:
-            return -1
+            return None  # No valid moves
             
         # Try up to max_check_moves random valid moves instead of all possible moves
         best_action = None

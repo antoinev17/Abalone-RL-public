@@ -6,6 +6,7 @@ from functools import partial
 import os
 import signal
 import atexit
+import time
 
 # Global process pool to avoid creation/destruction overhead
 _process_pool = None
@@ -467,6 +468,50 @@ class AbaloneBoard:
         return steps <= 4
     
     def get_valid_moves(self, player: int) -> Dict[Tuple[Tuple], List[Tuple]]:
+        """Get all valid moves for the current player using sequential processing."""
+        valid_moves = {}
+        
+        # Pre-calculate board array once
+        board_array = self._board
+        
+        # Find all player's marbles efficiently
+        player_positions = []
+        for x in range(-4, 5):
+            for y in range(-4, 5):
+                pos = (x, y)
+                if self.is_valid_position(pos) and board_array[x + 4, y + 4] == player:
+                    player_positions.append(pos)
+        
+        # Process single marble moves
+        for pos in player_positions:
+            x, y = pos
+            for dx, dy in self.directions:
+                new_x, new_y = x + dx, y + dy
+                # Fast validity check using the same logic as is_valid_position
+                steps = max(abs(new_x), abs(new_y)) if new_x * new_y >= 0 else abs(new_x) + abs(new_y)
+                if steps <= 4:
+                    new_pos = (new_x, new_y)
+                    if board_array[new_x + 4, new_y + 4] == 0:
+                        move = [(pos, new_pos)]
+                        valid_moves[tuple(move)] = move
+        
+        # Find groups and process them
+        groups = self._find_marble_groups(player_positions)
+        for group in groups:
+            # Process inline moves
+            if self._is_inline_group(group):
+                for move in self._get_inline_moves(group):
+                    player_move = tuple((from_pos, to_pos) for from_pos, to_pos in move 
+                                    if from_pos in group)
+                    valid_moves[player_move] = move
+            
+            # Process broadside moves
+            for move in self._get_broadside_moves(group):
+                valid_moves[tuple(move)] = move
+        
+        return valid_moves
+
+    def get_valid_moves_parallel(self, player: int) -> Dict[Tuple[Tuple], List[Tuple]]:
         """Get all valid moves for the current player using parallel processing."""
         valid_moves = {}
         
