@@ -24,6 +24,14 @@ class AbaloneEnv(gym.Env):
         )
         
         self.current_player = 1  # 1 for black, 2 for white
+        
+        # Track push information for reward calculation
+        # Records what the active player does to opponent marbles
+        self.active_push_info = {
+            'eliminated': 0,
+            'pushed': 0,
+            'edge_progress': 0
+        }
     
     def _calculate_total_moves(self, board_size):
         """Calculate total possible moves based on board size."""
@@ -37,6 +45,14 @@ class AbaloneEnv(gym.Env):
         super().reset(seed=seed)
         self.board.initialize_board()
         self.current_player = 1
+        
+        # Reset push tracking info
+        self.active_push_info = {
+            'eliminated': 0,
+            'pushed': 0,
+            'edge_progress': 0
+        }
+        
         return self._get_observation(fast_mode=fast_mode), {}
     
     def step(self, action, fast_mode=False):
@@ -49,6 +65,13 @@ class AbaloneEnv(gym.Env):
         # Convert action index to actual move
         move = self._action_to_move(action)
         
+        # Initialize tracking for current player's action effects
+        self.active_push_info = {
+            'eliminated': 0,
+            'pushed': 0,
+            'edge_progress': 0
+        }
+        
         # Add validation checks
         if not move:
             print(f"Invalid move format from action {action}")
@@ -60,12 +83,43 @@ class AbaloneEnv(gym.Env):
             print(f"Invalid move: Starting position {start_pos} does not contain current player's marble")
             return self._get_observation(fast_mode=fast_mode), -10, True, False, {"invalid_move": True}
         
-        # Try to make the move
-        valid_move = self.board.make_move(move, self.current_player)
+        # Get valid moves dictionary
+        valid_moves = self.board.get_valid_moves(self.current_player)
         
-        if not valid_move:
-            print(f"Move {move} was rejected by board.make_move")
+        # Convert move list to tuple for dictionary lookup
+        move_tuple = tuple(move)
+        if move_tuple not in valid_moves:
             return self._get_observation(fast_mode=fast_mode), -10, True, False, {"invalid_move": True}
+        
+        # Get the complete move (including opponent marbles)
+        complete_move = valid_moves[move_tuple]
+        
+        # Analyze the move for push information (what current player does to opponent)
+        opponent = 3 - self.current_player  # 1->2, 2->1
+        
+        for from_pos, to_pos in complete_move:
+            # Check if this is an opponent marble
+            if self.board.board[from_pos] == opponent:
+                if to_pos is None:
+                    # This is an expulsion - opponent marble pushed off the board
+                    self.active_push_info['eliminated'] += 1
+                else:
+                    # This is a push - opponent marble moved but stays on board
+                    self.active_push_info['pushed'] += 1
+                    
+                    # Check if it's moved closer to the edge
+                    from_x, from_y = from_pos
+                    to_x, to_y = to_pos
+                    
+                    # Distance from center: higher value = closer to edge
+                    from_dist = max(abs(from_x), abs(from_y)) if from_x * from_y >= 0 else abs(from_x) + abs(from_y)
+                    to_dist = max(abs(to_x), abs(to_y)) if to_x * to_y >= 0 else abs(to_x) + abs(to_y)
+                    
+                    if to_dist > from_dist:
+                        self.active_push_info['edge_progress'] += 1
+        
+        # Make the move
+        valid_move = self.board.make_move(move, self.current_player)
         
         # Check for win condition and get winner
         done, winner = self._check_win()
@@ -73,6 +127,7 @@ class AbaloneEnv(gym.Env):
         
         # Create info dictionary with winner if game is done
         info = {"winner": winner} if done else {}
+        info["push_info"] = self.active_push_info.copy()
         
         # Switch players (1 -> 2, 2 -> 1)
         self.current_player = 3 - self.current_player
@@ -190,28 +245,29 @@ class AbaloneEnv(gym.Env):
     
     def _calculate_reward(self, done):
         """Calculate the reward for the current state."""
-        # Count marbles for each player
-        black_count = np.sum(self.board.get_state(fast_mode=True)[1])
-        white_count = np.sum(self.board.get_state(fast_mode=True)[2])
-        
-        # Base reward on marble difference
-        marble_diff = black_count - white_count
-        if self.current_player == 2:  # Flip perspective for white player
-            marble_diff = -marble_diff
-            
         # Terminal rewards
         if done:
             if self._check_win()[1] == self.current_player:  # Won
                 return 100.0
             elif self._check_win()[1] == 3 - self.current_player:  # Lost
-                return -100.0
-            else:  # Invalid move
+                return -100.0 # this actually never applies as we never lose by playing but only after opponent move
+            else:  # Draw or invalid move
                 return -10.0
-        else:
-                # Give the marble diff a smaller weight so it’s not too rewarding just to “camp”
-                # Then give a small negative for each step to discourage stalling
-                time_penalty = -0.01
-                return (marble_diff * 0.25) + time_penalty
+        
+        # Base reward - slight negative to encourage finishing games
+        reward = -0.05
+        
+        # Positive rewards for the current player pushing opponent marbles
+        if hasattr(self, 'active_push_info') and self.active_push_info is not None:
+            # Eliminated an opponent marble (big reward)
+            if self.active_push_info.get('eliminated', 0) > 0:
+                reward += 10.0 * self.active_push_info['eliminated']
+            
+            # Only reward pushes that move marbles toward the edge
+            if self.active_push_info.get('edge_progress', 0) > 0:
+                reward += 1.5 * self.active_push_info['edge_progress']
+                
+        return reward
     
     def _move_to_action(self, move):
         """Convert a move to an action index."""
