@@ -3,6 +3,92 @@ import numpy as np
 from typing import Tuple, Dict, List, Set
 from environment.board import AbaloneBoard
 import torch.nn as nn
+from numba import njit
+
+
+@njit
+def _jit_build_node_features(state, state_indices, normalized_coords, num_nodes, out_of_bounds_idx):
+    """
+    JIT-compiled function to build node features from state.
+
+    Args:
+        state: State array [channels, 61]
+        state_indices: Index mapping [61]
+        normalized_coords: Normalized coordinates [61, 2]
+        num_nodes: Total number of nodes (62)
+        out_of_bounds_idx: Index of out-of-bounds node (61)
+
+    Returns:
+        features: Node features array [num_nodes, 8]
+    """
+    # Initialize feature array
+    features = np.zeros((num_nodes, 8), dtype=np.float32)
+
+    # Set out-of-bounds node features
+    features[out_of_bounds_idx, 3] = 1.0
+
+    # Extract features for all valid positions using vectorized indexing
+    num_pos = len(state_indices)
+
+    # Occupancy features (channels 0-2)
+    for i in range(num_pos):
+        idx = state_indices[i]
+        features[i, 0] = state[0, idx]  # Black
+        features[i, 1] = state[1, idx]  # White
+        features[i, 2] = state[2, idx]  # Empty
+        features[i, 4] = state[3, idx]  # Distance to center
+        features[i, 5] = state[4, idx]  # Distance to border
+
+    # Normalized coordinates
+    for i in range(num_pos):
+        features[i, 6] = normalized_coords[i, 0]
+        features[i, 7] = normalized_coords[i, 1]
+
+    return features
+
+
+@njit
+def _jit_build_batch_features(states, state_indices, normalized_coords, num_nodes, out_of_bounds_idx):
+    """
+    JIT-compiled function to build node features from batch of states.
+
+    Args:
+        states: Batch of state arrays [batch_size, channels, 61]
+        state_indices: Index mapping [61]
+        normalized_coords: Normalized coordinates [61, 2]
+        num_nodes: Total number of nodes (62)
+        out_of_bounds_idx: Index of out-of-bounds node (61)
+
+    Returns:
+        features: Batched node features array [batch_size * num_nodes, 8]
+    """
+    batch_size = states.shape[0]
+    total_nodes = batch_size * num_nodes
+    features = np.zeros((total_nodes, 8), dtype=np.float32)
+
+    num_pos = len(state_indices)
+
+    for b in range(batch_size):
+        offset = b * num_nodes
+        state = states[b]
+
+        # Set out-of-bounds node features
+        features[offset + out_of_bounds_idx, 3] = 1.0
+
+        # Extract features for all valid positions
+        for i in range(num_pos):
+            idx = state_indices[i]
+            node_idx = offset + i
+            features[node_idx, 0] = state[0, idx]  # Black
+            features[node_idx, 1] = state[1, idx]  # White
+            features[node_idx, 2] = state[2, idx]  # Empty
+            features[node_idx, 4] = state[3, idx]  # Distance to center
+            features[node_idx, 5] = state[4, idx]  # Distance to border
+            features[node_idx, 6] = normalized_coords[i, 0]
+            features[node_idx, 7] = normalized_coords[i, 1]
+
+    return features
+
 
 class AbaloneGraphBuilder:
     """
@@ -25,20 +111,23 @@ class AbaloneGraphBuilder:
         # Use the directions from the board
         self.directions = self.board.directions
         
-        # Pre-compute valid positions
-        # Generate all possible positions and filter using is_valid_position
-        self.valid_positions = []
-        for x in range(-4, 5):
-            for y in range(-4, 5):
-                pos = (x, y)
-                if self.board.is_valid_position(pos):
-                    self.valid_positions.append(pos)
-        
+        # Pre-compute valid positions using board's hex_to_idx dictionary
+        # Sort positions by their flat index for consistent ordering
+        self.valid_positions = sorted(self.board._hex_to_idx.keys(),
+                                     key=lambda pos: self.board._hex_to_idx[pos])
+
         self.position_to_index = {pos: idx for idx, pos in enumerate(self.valid_positions)}
-        
+
         # Add special node for out-of-bounds
         self.out_of_bounds_idx = len(self.valid_positions)
         self.num_nodes = self.out_of_bounds_idx + 1
+
+        # Pre-compute index mapping for vectorized state extraction
+        self._state_indices = np.array([self.board._hex_to_idx[pos] for pos in self.valid_positions], dtype=np.int32)
+
+        # Pre-compute normalized coordinates for all positions (store as numpy for JIT)
+        self._normalized_coords_np = np.array(self.valid_positions, dtype=np.float32) / 4.0
+        self._normalized_coords = torch.from_numpy(self._normalized_coords_np)
         
         # Direction encodings as one-hot vectors
         self.direction_encodings = {
@@ -76,9 +165,9 @@ class AbaloneGraphBuilder:
             # Add edges to all six neighboring positions
             for direction in self.directions:
                 neighbor = (pos[0] + direction[0], pos[1] + direction[1])
-                
+
                 # Only add edge if neighbor is valid (no edges to out-of-bounds)
-                if self.board.is_valid_position(neighbor):
+                if neighbor in self.board._hex_to_idx:
                     neighbor_idx = self.position_to_index[neighbor]
                     # Add edge and its direction encoding
                     edge_sources.append(pos_idx)
@@ -117,13 +206,13 @@ class AbaloneGraphBuilder:
             # Add edges to all six neighboring positions using board's adjacency logic
             for direction in self.directions:
                 neighbor = (pos[0] + direction[0], pos[1] + direction[1])
-                
+
                 # If neighbor is valid, connect to it; otherwise, connect to out-of-bounds node
-                if self.board.is_valid_position(neighbor):
+                if neighbor in self.board._hex_to_idx:
                     neighbor_idx = self.position_to_index[neighbor]
                 else:
                     neighbor_idx = self.out_of_bounds_idx
-                
+
                 # Add edge in both directions for undirected graph
                 edge_sources.append(pos_idx)
                 edge_targets.append(neighbor_idx)
@@ -135,11 +224,11 @@ class AbaloneGraphBuilder:
     def state_to_graph_features(self, state: np.ndarray) -> torch.Tensor:
         """
         Convert Abalone board state to node features for GNN.
-        
+
         Args:
             state: Numpy array of board state from env.get_state(fast_mode=True)
                   Typically shape [9, 61] where channels include player pieces and board info
-        
+
         Returns:
             torch.Tensor of shape [num_nodes, num_features] containing node features
         """
@@ -150,7 +239,7 @@ class AbaloneGraphBuilder:
         # 3: Distance to center (normalized)
         # 4: Distance to border (normalized)
         # Additional channels may include valid moves, etc.
-        
+
         # Node feature vector will contain:
         # [0]: has black marble (1/0)
         # [1]: has white marble (1/0)
@@ -160,55 +249,40 @@ class AbaloneGraphBuilder:
         # [5]: distance from border (0-1) - from channel 4
         # [6]: normalized x coordinate (-1 to 1)
         # [7]: normalized y coordinate (-1 to 1)
-        
-        # Initialize feature tensor for all nodes (including out-of-bounds)
-        features = torch.zeros((self.num_nodes, 8), dtype=torch.float)
-        
-        # Set out-of-bounds node features
-        features[self.out_of_bounds_idx, 3] = 1.0
-        features[self.out_of_bounds_idx, 4] = 0.0  # It does not make sense to provide this information for the out-of-bounds node
-        features[self.out_of_bounds_idx, 5] = 0.0  # It does not make sense to provide this information for the out-of-bounds node
-        
-        # Process all valid positions
-        for pos_idx, (x, y) in enumerate(self.valid_positions):
-            # Get the index in the state tensor
-            index = self.board._coord_to_index((x, y))
-            
-            # Convert numpy values to Python floats before assigning to PyTorch tensor
-            features[pos_idx, 0] = float(state[0, index])  # Black marble
-            features[pos_idx, 1] = float(state[1, index])  # White marble
-            features[pos_idx, 2] = float(state[2, index])  # Empty space
-            
-            # Use the distance values directly from the state
-            features[pos_idx, 4] = float(state[3, index])  # Distance from center
-            features[pos_idx, 5] = float(state[4, index])  # Distance from border
-            
-            # We still compute normalized coordinates as they're not in the state
-            features[pos_idx, 6] = x / 4.0  # x ranges from -4 to 4
-            features[pos_idx, 7] = y / 4.0  # y ranges from -4 to 4
-        
-        return features
+
+        # Use JIT-compiled function to build features in numpy
+        features_np = _jit_build_node_features(
+            state,
+            self._state_indices,
+            self._normalized_coords_np,
+            self.num_nodes,
+            self.out_of_bounds_idx
+        )
+
+        # Convert to torch tensor
+        return torch.from_numpy(features_np)
     
     def batch_state_to_graph(self, states: np.ndarray) -> Tuple[torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor]:
         """
         Convert a batch of states to a batched graph for efficient processing.
-        
+
         Args:
             states: Batch of states, shape [batch_size, 9, 61]
-            
+
         Returns:
             Tuple of (node_features, edge_index, edge_features, batch_indices) for PyTorch Geometric
         """
         batch_size = states.shape[0]
-        
-        # Process each state and collect features
-        all_features = []
-        for i in range(batch_size):
-            features = self.state_to_graph_features(states[i])
-            all_features.append(features)
-        
-        # Stack features into a single tensor
-        node_features = torch.cat(all_features, dim=0)
+
+        # Use JIT-compiled batch function to build all features at once
+        features_np = _jit_build_batch_features(
+            states,
+            self._state_indices,
+            self._normalized_coords_np,
+            self.num_nodes,
+            self.out_of_bounds_idx
+        )
+        node_features = torch.from_numpy(features_np)
         
         # Create batched edge_index by offsetting indices for each batch item
         edge_indices = []
