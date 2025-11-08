@@ -186,11 +186,11 @@ class AbaloneEnv(gym.Env):
                 return 100.0
             elif self._check_win()[1] == 3 - self.current_player:  # Lost
                 return -100.0
-            else:  # Draw or invalid move
+            else:  # Draw or invalid move - TODO: that does not work - done = True only in case of victory
                 return -10.0
         
         # Base reward - slight negative to encourage finishing games
-        reward = -0.05
+        reward = -0.0
         
         # Get states before and after the move
         state = self.board.get_state(fast_mode=True)
@@ -223,13 +223,13 @@ class AbaloneEnv(gym.Env):
         position_advantage = positional_score - opponent_positional_score
         
         # Add scaled positional reward
-        reward += 0.2 * position_advantage
+        reward += 0.0 * position_advantage
         
         # Existing push rewards (with adjusted weights)
         if hasattr(self, 'active_push_info') and self.active_push_info is not None:
             # Eliminated an opponent marble (still high reward)
             if self.active_push_info.get('eliminated', 0) > 0:
-                reward += 10.0 * self.active_push_info['eliminated']
+                reward += 20.0 * self.active_push_info['eliminated'] #increased from 10 for more aggressive play
             
             # Pushing opponents (adjusted based on position)
             if self.active_push_info.get('pushed', 0) > 0:
