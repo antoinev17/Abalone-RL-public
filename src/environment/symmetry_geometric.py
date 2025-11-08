@@ -8,8 +8,8 @@ All 12 symmetries of the hexagonal Abalone board:
 
 import numpy as np
 from typing import Tuple
-from environment.board import AbaloneBoard
-from environment.geometric_actions import (
+from .board import AbaloneBoard
+from .geometric_actions import (
     SINGLE_MARBLE, INLINE_2, LATERAL_2_RIGHT, LATERAL_2_LEFT,
     INLINE_3, LATERAL_3_RIGHT, LATERAL_3_LEFT,
     encode_geometric_action, decode_geometric_action

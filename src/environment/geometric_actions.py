@@ -35,7 +35,8 @@ def encode_geometric_action(front_marble: int, move_direction: int, move_type: i
     Returns:
         Encoded action [0, 2561]
     """
-    return front_marble * 42 + move_direction * 7 + move_type
+    # Convert to int to avoid numpy overflow issues
+    return int(front_marble) * 42 + int(move_direction) * 7 + int(move_type)
 
 
 def decode_geometric_action(action: int) -> Tuple[int, int, int]:

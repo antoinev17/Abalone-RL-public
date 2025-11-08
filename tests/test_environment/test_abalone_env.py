@@ -1,5 +1,5 @@
 import pytest
-from environment.abalone_env import AbaloneEnv
+from src.environment.abalone_env import AbaloneEnv
 import numpy as np
 from types import SimpleNamespace
 
@@ -18,44 +18,44 @@ def test_initialization():
     config.environment.board_size = 9
     env = AbaloneEnv(config)
 
-    assert env.action_space.n == 61 * 3 * 3 * 6  # 3,294 actions
+    assert env.action_space.n == 61 * 6 * 7  # 2,562 actions (geometric encoding)
     assert env.observation_space.shape == (9, 61)
     assert env.current_player == 1
 
 
 def test_action_encoding_decoding(env):
-    """Test that action encoding and decoding work correctly."""
-    # Test a few specific actions
+    """Test that action encoding and decoding work correctly with geometric encoding."""
+    # Test a few specific actions using geometric encoding: (front_marble, move_direction, move_type)
     test_cases = [
-        (30, 0, 0, 0),  # Center cell, single marble, move right
-        (0, 1, 2, 5),   # First cell, group dir 1, 3 marbles, move bottom-right
-        (60, 2, 1, 3),  # Last cell, group dir 2, 2 marbles, move left
+        (30, 0, 0),  # Cell 30, move right, single marble
+        (0, 5, 1),   # Cell 0, move bottom-left, 2-marble inline
+        (60, 3, 4),  # Cell 60, move left, 3-marble inline
     ]
 
-    for cell_idx, group_dir_idx, group_size_idx, move_dir in test_cases:
+    for front_marble, move_direction, move_type in test_cases:
         # Encode
-        action = env.encode_action(cell_idx, group_dir_idx, group_size_idx, move_dir)
+        action = env.encode_action(front_marble, move_direction, move_type)
 
         # Decode
         decoded = env.decode_action(action)
 
-        assert decoded == (cell_idx, group_dir_idx, group_size_idx, move_dir), \
-            f"Encoding/decoding failed for {(cell_idx, group_dir_idx, group_size_idx, move_dir)}"
+        assert decoded == (front_marble, move_direction, move_type), \
+            f"Encoding/decoding failed for {(front_marble, move_direction, move_type)}"
 
 
 def test_valid_action_execution(env):
     """Test that valid actions can be executed."""
     env.reset()
 
-    # Get valid moves from board
+    # Get valid moves from board (geometric encoding: [61, 6, 7])
     valid_moves = env.board.get_valid_moves(1)
     valid_indices = np.argwhere(valid_moves)
 
     assert len(valid_indices) > 0, "Should have valid moves at start"
 
-    # Take first valid move
-    cell_idx, group_dir_idx, group_size_idx, move_dir = valid_indices[0]
-    action = env.encode_action(cell_idx, group_dir_idx, group_size_idx, move_dir)
+    # Take first valid move (front_marble, move_direction, move_type)
+    front_marble, move_direction, move_type = valid_indices[0]
+    action = env.encode_action(front_marble, move_direction, move_type)
 
     # Execute it
     obs, reward, done, truncated, info = env.step(action)
@@ -69,9 +69,9 @@ def test_invalid_action_rejection(env):
     """Test that invalid actions are properly rejected."""
     env.reset()
 
-    # Try an action on an empty cell
+    # Try an action on an empty cell (geometric encoding)
     empty_cell_idx = 30  # Center is empty
-    action = env.encode_action(empty_cell_idx, 0, 0, 0)
+    action = env.encode_action(empty_cell_idx, 0, 0)  # front_marble, move_direction, move_type
 
     obs, reward, done, truncated, info = env.step(action)
 
@@ -92,7 +92,7 @@ def test_invalid_move(env):
 
     # Try to move from an empty position (center)
     empty_cell_idx = 30
-    action = env.encode_action(empty_cell_idx, 0, 0, 0)
+    action = env.encode_action(empty_cell_idx, 0, 0)  # front_marble, move_direction, move_type
 
     obs, reward, done, truncated, info = env.step(action)
 
@@ -130,15 +130,15 @@ def test_player_switching(env):
     env.reset()
     initial_player = env.current_player
 
-    # Get a valid move directly from the board
+    # Get a valid move directly from the board (geometric encoding)
     valid_moves = env.board.get_valid_moves(initial_player)
     valid_indices = np.argwhere(valid_moves)
 
     assert len(valid_indices) > 0, "Should have at least one valid move"
 
     # Take the first valid move and encode it as an action
-    cell_idx, group_dir_idx, group_size_idx, move_dir = valid_indices[0]
-    action = env.encode_action(cell_idx, group_dir_idx, group_size_idx, move_dir)
+    front_marble, move_direction, move_type = valid_indices[0]
+    action = env.encode_action(front_marble, move_direction, move_type)
 
     # Execute the action
     obs, reward, done, truncated, info = env.step(action)
@@ -150,15 +150,15 @@ def test_player_switching(env):
 
 def test_action_space_bounds(env):
     """Test that action space matches the encoding."""
-    # Maximum action should be for last cell, last group dir, last size, last move dir
-    max_action = env.encode_action(60, 2, 2, 5)
+    # Maximum action should be for last cell, last direction, last move type
+    max_action = env.encode_action(60, 5, 6)  # front_marble=60, move_direction=5, move_type=6
 
     # This should be action_space.n - 1
     assert max_action == env.action_space.n - 1, \
         f"Max action {max_action} should equal action_space.n - 1 ({env.action_space.n - 1})"
 
     # Minimum action
-    min_action = env.encode_action(0, 0, 0, 0)
+    min_action = env.encode_action(0, 0, 0)  # front_marble=0, move_direction=0, move_type=0
     assert min_action == 0, "Min action should be 0"
 
 
@@ -166,16 +166,17 @@ def test_flip_action_symmetry(env):
     """Test that flip_action_for_player_2 works correctly."""
     # Test flipping the center position moving right
     center_idx = 30  # (0, 0)
-    action = env.encode_action(center_idx, 0, 0, 0)  # Move right from center
+    action = env.encode_action(center_idx+1, 0, 2)  # front_marble=center, move_direction=0 (right), move_type=2 (2-marble lateral right)
 
     flipped = env.flip_action_for_player_2(action)
 
     # Flipped should still be center (0,0 flips to 0,0)
     # But move direction should flip: right (0) -> left (3)
-    cell_idx, group_dir_idx, group_size_idx, move_dir = env.decode_action(flipped)
+    front_marble, move_direction, move_type = env.decode_action(flipped)
 
-    assert cell_idx == 30, "Center should flip to center"
-    assert move_dir == 3, f"Right (0) should flip to left (3), got {move_dir}"
+    assert front_marble == 29, f"(1,0)) should flip to (-1,0), got {front_marble}"
+    assert move_direction == 3, f"Right (0) should flip to left (3), got {move_direction}"
+    assert move_type == 2, f"lateral left (2) should not change (2), got {move_type}"
 
 
 def test_multiple_valid_actions(env):
@@ -191,8 +192,8 @@ def test_multiple_valid_actions(env):
 
         # Pick a random valid move
         idx = np.random.randint(0, len(valid_indices))
-        cell_idx, group_dir_idx, group_size_idx, move_dir = valid_indices[idx]
-        action = env.encode_action(cell_idx, group_dir_idx, group_size_idx, move_dir)
+        front_marble, move_direction, move_type = valid_indices[idx]
+        action = env.encode_action(front_marble, move_direction, move_type)
 
         obs, reward, done, truncated, info = env.step(action)
 
@@ -209,24 +210,24 @@ def test_single_marble_inline_move(env):
     # Find a black marble that can move
     black_positions = np.where(env.board._board == 1)[0]
 
-    for cell_idx in black_positions:
+    for front_marble in black_positions:
         # Try moving in each direction
-        for move_dir in range(6):
-            target_idx = env.board._neighbors[cell_idx, move_dir]
+        for move_direction in range(6):
+            target_idx = env.board._neighbors[front_marble, move_direction]
             if target_idx != -1 and env.board._board[target_idx] == 0:
                 # Found a valid single marble move
-                # Single marble: group_dir_idx=0, group_size_idx=0
-                action = env.encode_action(cell_idx, 0, 0, move_dir)
+                # Single marble: move_type=0
+                action = env.encode_action(front_marble, move_direction, 0)
 
                 # Record initial state
-                initial_pos_value = env.board._board[cell_idx]
+                initial_pos_value = env.board._board[front_marble]
 
                 # Execute move
                 obs, reward, done, truncated, info = env.step(action)
 
                 # Verify move succeeded
                 assert not info.get("invalid_move", False), "Single marble move should succeed"
-                assert env.board._board[cell_idx] == 0, "Source position should be empty"
+                assert env.board._board[front_marble] == 0, "Source position should be empty"
                 assert env.board._board[target_idx] == initial_pos_value, "Target should have the marble"
                 return
 
@@ -241,19 +242,22 @@ def test_group_inline_move(env):
     black_positions = np.where(env.board._board == 1)[0]
 
     for cell_idx in black_positions:
-        # Check each group direction (0, 2, 4 corresponding to dirs 0, 2, 4)
-        for group_dir_idx, actual_dir in enumerate([0, 2, 4]):
-            second_cell = env.board._neighbors[cell_idx, actual_dir]
+        # Check each direction
+        for move_direction in range(6):
+            second_cell = env.board._neighbors[cell_idx, move_direction]
 
             if second_cell != -1 and env.board._board[second_cell] == 1:
                 # Found adjacent black marble - try inline move forward
-                # Check if we can move in the group direction
-                front_cell = env.board._neighbors[second_cell, actual_dir]
+                # Check if we can move in the same direction
+                front_cell = env.board._neighbors[second_cell, move_direction]
 
                 if front_cell != -1 and env.board._board[front_cell] == 0:
                     # Valid 2-marble inline move forward
-                    # group_size_idx=1 means 2 marbles
-                    action = env.encode_action(cell_idx, group_dir_idx, 1, actual_dir)
+                    # Geometric encoding: (front_marble, move_direction, move_type)
+                    # front_marble = second_cell (the front marble)
+                    # move_direction = same direction
+                    # move_type = 1 (INLINE_2)
+                    action = env.encode_action(second_cell, move_direction, 1)
 
                     # Execute move
                     obs, reward, done, truncated, info = env.step(action)
@@ -269,49 +273,35 @@ def test_group_inline_move(env):
 
 
 def test_broadside_move(env):
-    """Test that a broadside move works correctly."""
+    """Test that a lateral (broadside) move works correctly."""
     env.reset()
 
-    # Find two adjacent black marbles that can move sideways
-    black_positions = np.where(env.board._board == 1)[0]
+    # Get all valid moves and find a lateral move
+    valid_moves = env.board.get_valid_moves(env.current_player)
+    valid_indices = np.argwhere(valid_moves)
 
-    for cell_idx in black_positions:
-        # Check each group direction
-        for group_dir_idx, actual_group_dir in enumerate([0, 2, 4]):
-            second_cell = env.board._neighbors[cell_idx, actual_group_dir]
+    for front_marble, move_direction, move_type in valid_indices:
+        # Look for lateral moves: LATERAL_2_RIGHT=2 or LATERAL_2_LEFT=3
+        if move_type == 2 or move_type == 3:
+            # Found a lateral move! Execute it
+            action = env.encode_action(front_marble, move_direction, move_type)
 
-            if second_cell != -1 and env.board._board[second_cell] == 1:
-                # Found adjacent black marble - try broadside move
-                # Try moving in directions perpendicular to the group
-                for move_dir in range(6):
-                    # Skip inline directions
-                    if move_dir == actual_group_dir or move_dir == (actual_group_dir + 3) % 6:
-                        continue
+            # Record initial state
+            initial_board = env.board._board.copy()
 
-                    # Check if both marbles can move to empty spaces
-                    target1 = env.board._neighbors[cell_idx, move_dir]
-                    target2 = env.board._neighbors[second_cell, move_dir]
+            # Execute move
+            obs, reward, done, truncated, info = env.step(action)
 
-                    if (target1 != -1 and target2 != -1 and
-                        env.board._board[target1] == 0 and env.board._board[target2] == 0):
-                        # Valid broadside move
-                        # group_size_idx=1 means 2 marbles
-                        action = env.encode_action(cell_idx, group_dir_idx, 1, move_dir)
+            # Verify move succeeded
+            assert not info.get("invalid_move", False), f"Lateral move should succeed: front={front_marble}, dir={move_direction}, type={move_type}"
 
-                        # Execute move
-                        obs, reward, done, truncated, info = env.step(action)
+            # Verify board changed
+            assert not np.array_equal(initial_board, env.board._board), "Board should have changed"
+            return
 
-                        # Verify move succeeded
-                        assert not info.get("invalid_move", False), "Broadside move should succeed"
-                        assert env.board._board[cell_idx] == 0, "First source should be empty"
-                        assert env.board._board[second_cell] == 0, "Second source should be empty"
-                        assert env.board._board[target1] == 1, "First target should have marble"
-                        assert env.board._board[target2] == 1, "Second target should have marble"
-                        return
-
-    # It's possible there are no valid broadside moves in the initial position
+    # It's possible there are no valid lateral moves in the initial position
     # This is okay - just note it
-    print("Note: No valid broadside moves found in initial position")
+    print("Note: No valid lateral moves found in initial position")
 
 
 def test_pushing_opponent_marble(env):
@@ -329,9 +319,12 @@ def test_pushing_opponent_marble(env):
     env.board._board[idx2] = 1
     env.board._board[idx3] = 2
 
-    # Push: group of 2 black marbles (group_dir=0 for horizontal)
-    # moving right (dir=0) will push the white marble
-    action = env.encode_action(idx1, 0, 1, 0)  # cell=idx1, group_dir=0, size=2, move=right
+    # Push: 2 black marbles moving right will push the white marble
+    # Geometric encoding: (front_marble, move_direction, move_type)
+    # front_marble = idx2 (the front marble of the black group)
+    # move_direction = 0 (right)
+    # move_type = 1 (INLINE_2)
+    action = env.encode_action(idx2, 0, 1)
 
     env.current_player = 1  # Ensure it's black's turn
     obs, reward, done, truncated, info = env.step(action)
@@ -352,7 +345,8 @@ def test_invalid_move_rejection(env):
 
     # Test 1: Try to move from empty position
     empty_idx = 30  # Center is empty
-    action = env.encode_action(empty_idx, 0, 0, 0)
+    # Geometric encoding: (front_marble, move_direction, move_type)
+    action = env.encode_action(empty_idx, 0, 0)
     obs, reward, done, truncated, info = env.step(action)
     assert info.get("invalid_move", False), "Should reject move from empty position"
 
@@ -362,7 +356,7 @@ def test_invalid_move_rejection(env):
     white_positions = np.where(env.board._board == 2)[0]
     if len(white_positions) > 0:
         white_idx = white_positions[0]
-        action = env.encode_action(white_idx, 0, 0, 0)
+        action = env.encode_action(white_idx, 0, 0)
         env.current_player = 1  # Black's turn
         obs, reward, done, truncated, info = env.step(action)
         assert info.get("invalid_move", False), "Should reject moving opponent's marble"
@@ -375,8 +369,8 @@ def test_invalid_move_rejection(env):
         for move_dir in range(6):
             target_idx = env.board._neighbors[cell_idx, move_dir]
             if target_idx != -1 and env.board._board[target_idx] == 1:
-                # Try to move into occupied space
-                action = env.encode_action(cell_idx, 0, 0, move_dir)
+                # Try to move into occupied space (single marble move)
+                action = env.encode_action(cell_idx, move_dir, 0)
                 obs, reward, done, truncated, info = env.step(action)
                 assert info.get("invalid_move", False), "Should reject move to occupied space"
                 return

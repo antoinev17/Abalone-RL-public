@@ -37,7 +37,7 @@ def test_distance_features():
     ]
     
     for pos, expected_dist in test_cases:
-        idx = board._coord_to_index(pos)
+        idx = AbaloneBoard.hex_to_idx(pos)
         state = board.get_state()
         
         # Channel 3: Distance from center (normalized by 4)
@@ -59,8 +59,8 @@ def test_neighbor_counts():
     board.board[(2, 0)] = 2  # White marble with no neighbors
     
     state = board.get_state()
-    center_idx = board._coord_to_index((0, 0))
-    isolated_idx = board._coord_to_index((2, 0))
+    center_idx = AbaloneBoard.hex_to_idx((0, 0))
+    isolated_idx = AbaloneBoard.hex_to_idx((2, 0))
     
     assert state[5, center_idx] == 0  # No friendly neighbors
     assert state[6, center_idx] == 0  # No enemy neighbors
@@ -81,7 +81,7 @@ def test_neighbor_counts():
         board.board[pos] = value
     
     state = board.get_state()
-    center_idx = board._coord_to_index((0, 0))
+    center_idx = AbaloneBoard.hex_to_idx((0, 0))
     
     assert np.isclose(state[5, center_idx], 2/6)  # 2 friendly neighbors
     assert np.isclose(state[6, center_idx], 2/6)  # 2 enemy neighbors
@@ -94,7 +94,7 @@ def test_group_membership():
     # Test case 1: Single marbles
     board.board[(0, 0)] = 1
     state = board.get_state()
-    idx = board._coord_to_index((0, 0))
+    idx = AbaloneBoard.hex_to_idx((0, 0))
     assert state[7, idx] == 0  # Single marble has no group membership
     
     # Test case 2: Pair of marbles
@@ -102,8 +102,8 @@ def test_group_membership():
     board.board[(0, 0)] = 1
     board.board[(1, 0)] = 1
     state = board.get_state()
-    idx1 = board._coord_to_index((0, 0))
-    idx2 = board._coord_to_index((1, 0))
+    idx1 = AbaloneBoard.hex_to_idx((0, 0))
+    idx2 = AbaloneBoard.hex_to_idx((1, 0))
     assert state[7, idx1] == 0.5  # Part of a pair
     assert state[7, idx2] == 0.5  # Part of a pair
     
@@ -113,9 +113,9 @@ def test_group_membership():
     board.board[(1, 0)] = 1
     board.board[(2, 0)] = 1
     state = board.get_state()
-    idx1 = board._coord_to_index((0, 0))
-    idx2 = board._coord_to_index((1, 0))
-    idx3 = board._coord_to_index((2, 0))
+    idx1 = AbaloneBoard.hex_to_idx((0, 0))
+    idx2 = AbaloneBoard.hex_to_idx((1, 0))
+    idx3 = AbaloneBoard.hex_to_idx((2, 0))
     assert state[7, idx1] == 1.0  # Part of a triple
     assert state[7, idx2] == 1.0  # Part of a triple
     assert state[7, idx3] == 1.0  # Part of a triple
@@ -133,11 +133,11 @@ def test_group_membership():
     board.board[(4, 4)] = 1  # Triple at top row
     
     state = board.get_state()
-    pair_idx1 = board._coord_to_index((-4, -4))
-    pair_idx2 = board._coord_to_index((-3, -4))
-    triple_idx1 = board._coord_to_index((2, 4))
-    triple_idx2 = board._coord_to_index((3, 4))
-    triple_idx3 = board._coord_to_index((4, 4))
+    pair_idx1 = AbaloneBoard.hex_to_idx((-4, -4))
+    pair_idx2 = AbaloneBoard.hex_to_idx((-3, -4))
+    triple_idx1 = AbaloneBoard.hex_to_idx((2, 4))
+    triple_idx2 = AbaloneBoard.hex_to_idx((3, 4))
+    triple_idx3 = AbaloneBoard.hex_to_idx((4, 4))
     
     assert state[7, pair_idx1] == 0.5  # Part of a pair
     assert state[7, pair_idx2] == 0.5  # Part of a pair
@@ -159,7 +159,7 @@ def test_complex_threats():
     board.board[(0, 0)] = 2   # White marble
     
     state = board.get_state()
-    rim_idx = board._coord_to_index((-4, 0))
+    rim_idx = AbaloneBoard.hex_to_idx((-4, 0))
     assert state[8, rim_idx] == 1  # Should detect threat from three white marbles
     
     # Test case 2: Multiple threat directions
@@ -172,7 +172,7 @@ def test_complex_threats():
     board.board[(4, 2)] = 2   # White marble
     
     state = board.get_state()
-    corner_idx = board._coord_to_index((4, 4))
+    corner_idx = AbaloneBoard.hex_to_idx((4, 4))
     assert state[8, corner_idx] == 1  # Should detect threat from either direction
     
     # Test case 3: Blocked threats
@@ -184,7 +184,7 @@ def test_complex_threats():
     board.board[(-1, 0)] = 2  # White marble
     
     state = board.get_state()
-    rim_idx = board._coord_to_index((-4, 0))
+    rim_idx = AbaloneBoard.hex_to_idx((-4, 0))
     assert state[8, rim_idx] == 0  # Should not detect threat due to friendly blocker
     
     # Test case 4: Diagonal threats
@@ -195,7 +195,7 @@ def test_complex_threats():
     board.board[(2, 2)] = 2   # White marble
     
     state = board.get_state()
-    corner_idx = board._coord_to_index((4, 4))
+    corner_idx = AbaloneBoard.hex_to_idx((4, 4))
     assert state[8, corner_idx] == 1  # Should detect diagonal threat
 
 def test_state_consistency():
@@ -250,7 +250,7 @@ def test_rim_tip_threat():
     board.board[(-2, -4)] = 2  # Second enemy marble
     
     state = board.get_state()
-    tip_idx = board._coord_to_index((-4, -4))
+    tip_idx = AbaloneBoard.hex_to_idx((-4, -4))
     assert state[8, tip_idx] == 1  # Should be under threat
 
 def test_rim_side_threat():
@@ -266,7 +266,7 @@ def test_rim_side_threat():
     board.board[(-2, 0)] = 2  # Second enemy marble
     
     state = board.get_state()
-    side_idx = board._coord_to_index((-4, 0))
+    side_idx = AbaloneBoard.hex_to_idx((-4, 0))
     assert state[8, side_idx] == 1  # Should be under threat
 
 def test_rim_expulsion_threat():
@@ -285,7 +285,7 @@ def test_rim_expulsion_threat():
     board.board[(0, 0)] = 2  # Third enemy marble
 
     state = board.get_state()
-    rim_idx = board._coord_to_index((-4, 0))
+    rim_idx = AbaloneBoard.hex_to_idx((-4, 0))
     assert state[8, rim_idx] == 1  # Should be under threat
 
 def test_no_threat_scenarios():
@@ -298,7 +298,7 @@ def test_no_threat_scenarios():
     board.board[(-3, -4)] = 2  # Single white marble
     
     state = board.get_state()
-    tip_idx = board._coord_to_index((-4, -4))
+    tip_idx = AbaloneBoard.hex_to_idx((-4, -4))
     assert state[8, tip_idx] == 0  # Should not be under threat
     
     # Test case 2: Friendly marble blocking
@@ -313,7 +313,7 @@ def test_no_threat_scenarios():
     print("\nChecking threats...")
     
     state = board.get_state()
-    side_idx = board._coord_to_index((-4, 0))
+    side_idx = AbaloneBoard.hex_to_idx((-4, 0))
     assert state[8, side_idx] == 0  # Should not be under threat
     
     # Test case 3: Enemy marbles not in threatening position
@@ -323,7 +323,7 @@ def test_no_threat_scenarios():
     board.board[(-3, -1)] = 2  # White marble (not in threatening position)
     
     state = board.get_state()
-    side_idx = board._coord_to_index((-4, 0))
+    side_idx = AbaloneBoard.hex_to_idx((-4, 0))
     assert state[8, side_idx] == 0  # Should not be under threat
 
 def test_state_flipping():

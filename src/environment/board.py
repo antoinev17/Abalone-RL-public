@@ -3,158 +3,221 @@ Optimized Abalone Board Implementation for MCTS
 
 Key optimizations:
 1. Single flat index coordinate system (0-60) - no coordinate conversions
-2. Pre-computed group compositions and move targets
-3. Vectorized legal move generation
-4. Numpy operations throughout for maximum speed
+2. Geometric action encoding for simpler, faster moves
+3. JIT-compiled move execution and validation
+4. Vectorized legal move generation
+5. Numpy operations throughout for maximum speed
 """
 
 import numpy as np
 from typing import Tuple, List, Optional, Dict
 from numba import njit
-from utils.visualization import visualize_board
+from src.utils.visualization import visualize_board
+from src.environment.geometric_actions import (
+    SINGLE_MARBLE, INLINE_2, LATERAL_2_RIGHT, LATERAL_2_LEFT,
+    INLINE_3, LATERAL_3_RIGHT, LATERAL_3_LEFT
+)
 
 
 @njit
-def _jit_check_inline_2(board, neighbors, neighbors_1, neighbors_2, cell1, cell2, move_dir, opponent):
-    """JIT-compiled inline move checker for 2 marbles."""
-    # Determine front cell
-    if neighbors_1[move_dir] == cell2:
-        front = cell2
-    elif neighbors_2[move_dir] == cell1:
-        front = cell1
-    else:
-        return False
+def _make_move_geometric_jit(board, player, front_marble, move_direction,
+                             move_type, neighbors):
+    """
+    JIT-compiled function to execute a geometric move.
 
-    next_idx = neighbors[front, move_dir]
-    if next_idx == -1:
-        return False
+    Args:
+        board: Board state [61] - WILL BE MODIFIED
+        player: Current player (1 or 2)
+        front_marble: Front marble cell index
+        move_direction: Direction of movement [0-5]
+        move_type: Type of move [0-6]
+        neighbors: Neighbor array [61, 6]
 
-    next_val = board[next_idx]
-    if next_val == 0:
-        return True
-
-    if next_val == opponent:
-        # Check behind the opponent
-        behind_idx = neighbors[next_idx, move_dir]
-        if behind_idx == -1:
-            return True  # Pushing off edge
-        return board[behind_idx] == 0
-
-    return False
-
-
-@njit
-def _jit_check_inline_3(board, neighbors, neighbors_1, neighbors_2, neighbors_3,
-                        cell1, cell2, cell3, move_dir, opponent):
-    """JIT-compiled inline move checker for 3 marbles."""
-    # Determine front cell
-    if neighbors_1[move_dir] == cell2 and neighbors_2[move_dir] == cell3:
-        front = cell3
-    elif neighbors_3[move_dir] == cell2 and neighbors_2[move_dir] == cell1:
-        front = cell1
-    else:
-        return False
-
-    next_idx = neighbors[front, move_dir]
-    if next_idx == -1:
-        return False
-
-    next_val = board[next_idx]
-    if next_val == 0:
-        return True
-
-    if next_val == opponent:
-        # Can push 1 or 2 opponents
-        check_idx = neighbors[next_idx, move_dir]
-        if check_idx == -1:
-            return True  # Pushing 1 opponent off edge
-
-        if board[check_idx] == opponent:
-            # Two opponents - check behind second
-            behind_idx = neighbors[check_idx, move_dir]
-            if behind_idx == -1:
-                return True  # Pushing 2 opponents off edge
-            return board[behind_idx] == 0
-        else:
-            # One opponent, space behind
-            return board[check_idx] == 0
-
-    return False
-
-
-@njit
-def _jit_get_valid_moves(board, player, neighbors, group_directions):
-    """JIT-compiled valid move generation."""
-    legal_moves = np.zeros((61, 3, 3, 6), dtype=np.bool_)
+    Returns:
+        True if move was executed successfully
+    """
     opponent = 3 - player
 
-    # Find player's marbles
-    my_cells = []
-    for idx in range(61):
-        if board[idx] == player:
-            my_cells.append(idx)
+    # Get perpendicular directions
+    right_dir = (move_direction + 2) % 6
+    left_dir = (move_direction + 4) % 6
+    back_dir = (move_direction + 3) % 6
 
-    # Process each marble
-    for cell_idx in my_cells:
-        cell_neighbors = neighbors[cell_idx]
+    if move_type == SINGLE_MARBLE:
+        # Single marble move - can ONLY move to empty space, CANNOT push
+        if board[front_marble] != player:
+            return False
 
-        # Single marble moves
-        for move_dir in range(6):
-            target_idx = cell_neighbors[move_dir]
-            if target_idx != -1 and board[target_idx] == 0:
-                legal_moves[cell_idx, 0, 0, move_dir] = True
+        target = neighbors[front_marble, move_direction]
+        if target == -1:
+            return False
 
-        # Group moves
-        for group_dir_idx in range(3):
-            actual_group_dir = group_directions[group_dir_idx]
-            second_cell = cell_neighbors[actual_group_dir]
+        if board[target] == 0:
+            # Empty target - simple move
+            board[target] = player
+            board[front_marble] = 0
+            return True
 
-            if second_cell == -1 or board[second_cell] != player:
-                continue
+        # Single marble cannot push - this is an invalid move
+        return False
 
-            second_neighbors = neighbors[second_cell]
+    elif move_type == INLINE_2:
+        # 2-marble inline
+        back_marble = neighbors[front_marble, back_dir]
+        if back_marble == -1 or board[back_marble] != player or board[front_marble] != player:
+            return False
 
-            # 2-marble inline moves
-            for inline_dir in (actual_group_dir, (actual_group_dir + 3) % 6):
-                if _jit_check_inline_2(board, neighbors, cell_neighbors, second_neighbors,
-                                      cell_idx, second_cell, inline_dir, opponent):
-                    legal_moves[cell_idx, group_dir_idx, 1, inline_dir] = True
+        # Check target
+        target = neighbors[front_marble, move_direction]
+        if target == -1:
+            return False
 
-            # 2-marble broadside moves
-            for move_dir in range(6):
-                if move_dir == actual_group_dir or move_dir == (actual_group_dir + 3) % 6:
-                    continue
-                target1 = cell_neighbors[move_dir]
-                target2 = second_neighbors[move_dir]
-                if target1 >= 0 and target2 >= 0:
-                    if board[target1] == 0 and board[target2] == 0:
-                        legal_moves[cell_idx, group_dir_idx, 1, move_dir] = True
+        if board[target] == 0:
+            # Simple push
+            board[target] = player
+            board[front_marble] = player
+            board[back_marble] = 0
+            return True
+        elif board[target] == opponent:
+            # Try to push opponents
+            target2 = neighbors[target, move_direction]
+            if target2 == -1:
+                # Push 1 opponent off
+                board[target] = player
+                board[front_marble] = player
+                board[back_marble] = 0
+                return True
+            elif board[target2] == 0:
+                # Push 1 opponent into empty
+                board[target2] = opponent
+                board[target] = player
+                board[front_marble] = player
+                board[back_marble] = 0
+                return True
+            elif board[target2] == opponent:
+                # 2 opponents - can't push
+                return False
 
-            # 3-marble group
-            third_cell = second_neighbors[actual_group_dir]
-            if third_cell == -1 or board[third_cell] != player:
-                continue
+        return False
 
-            third_neighbors = neighbors[third_cell]
+    elif move_type in [LATERAL_2_RIGHT, LATERAL_2_LEFT]:
+        # 2-marble lateral
+        perp_dir = right_dir if move_type == LATERAL_2_RIGHT else left_dir
+        side_marble = neighbors[front_marble, perp_dir]
 
-            # 3-marble inline moves
-            for inline_dir in (actual_group_dir, (actual_group_dir + 3) % 6):
-                if _jit_check_inline_3(board, neighbors, cell_neighbors, second_neighbors, third_neighbors,
-                                      cell_idx, second_cell, third_cell, inline_dir, opponent):
-                    legal_moves[cell_idx, group_dir_idx, 2, inline_dir] = True
+        if side_marble == -1 or board[side_marble] != player or board[front_marble] != player:
+            return False
 
-            # 3-marble broadside moves
-            for move_dir in range(6):
-                if move_dir == actual_group_dir or move_dir == (actual_group_dir + 3) % 6:
-                    continue
-                target1 = cell_neighbors[move_dir]
-                target2 = second_neighbors[move_dir]
-                target3 = third_neighbors[move_dir]
-                if target1 >= 0 and target2 >= 0 and target3 >= 0:
-                    if board[target1] == 0 and board[target2] == 0 and board[target3] == 0:
-                        legal_moves[cell_idx, group_dir_idx, 2, move_dir] = True
+        # Check both targets
+        target_front = neighbors[front_marble, move_direction]
+        target_side = neighbors[side_marble, move_direction]
 
-    return legal_moves
+        if (target_front == -1 or target_side == -1 or
+            board[target_front] != 0 or board[target_side] != 0):
+            return False
+
+        # Execute lateral move
+        board[target_front] = player
+        board[target_side] = player
+        board[front_marble] = 0
+        board[side_marble] = 0
+        return True
+
+    elif move_type == INLINE_3:
+        # 3-marble inline
+        back1 = neighbors[front_marble, back_dir]
+        if back1 == -1 or board[back1] != player:
+            return False
+
+        back2 = neighbors[back1, back_dir]
+        if back2 == -1 or board[back2] != player or board[front_marble] != player:
+            return False
+
+        # Check target
+        target = neighbors[front_marble, move_direction]
+        if target == -1:
+            return False
+
+        if board[target] == 0:
+            # Simple push
+            board[target] = player
+            board[front_marble] = player
+            board[back1] = player
+            board[back2] = 0
+            return True
+        elif board[target] == opponent:
+            # Try to push opponents (can push 1 or 2)
+            target2 = neighbors[target, move_direction]
+            if target2 == -1:
+                # Push 1 off
+                board[target] = player
+                board[front_marble] = player
+                board[back1] = player
+                board[back2] = 0
+                return True
+            elif board[target2] == 0:
+                # Push 1 into empty
+                board[target2] = opponent
+                board[target] = player
+                board[front_marble] = player
+                board[back1] = player
+                board[back2] = 0
+                return True
+            elif board[target2] == opponent:
+                # 2 opponents
+                target3 = neighbors[target2, move_direction]
+                if target3 == -1:
+                    # Push 1 opponent off the edge, 1 opponent shifts
+                    # The marble at target2 goes off, marble at target shifts to target2
+                    board[target2] = opponent  # opponent shifts to target2
+                    board[target] = player     # our marble moves to target
+                    board[front_marble] = player
+                    board[back1] = player
+                    board[back2] = 0
+                    return True
+                elif board[target3] == 0:
+                    # Push 2 into empty
+                    board[target3] = opponent
+                    board[target2] = opponent
+                    board[target] = player
+                    board[front_marble] = player
+                    board[back1] = player
+                    board[back2] = 0
+                    return True
+
+        return False
+
+    elif move_type in [LATERAL_3_RIGHT, LATERAL_3_LEFT]:
+        # 3-marble lateral
+        perp_dir = right_dir if move_type == LATERAL_3_RIGHT else left_dir
+
+        side1 = neighbors[front_marble, perp_dir]
+        if side1 == -1 or board[side1] != player:
+            return False
+
+        side2 = neighbors[side1, perp_dir]
+        if side2 == -1 or board[side2] != player or board[front_marble] != player:
+            return False
+
+        # Check all 3 targets
+        target_front = neighbors[front_marble, move_direction]
+        target_side1 = neighbors[side1, move_direction]
+        target_side2 = neighbors[side2, move_direction]
+
+        if (target_front == -1 or target_side1 == -1 or target_side2 == -1 or
+            board[target_front] != 0 or board[target_side1] != 0 or board[target_side2] != 0):
+            return False
+
+        # Execute lateral move
+        board[target_front] = player
+        board[target_side1] = player
+        board[target_side2] = player
+        board[front_marble] = 0
+        board[side1] = 0
+        board[side2] = 0
+        return True
+
+    return False
 
 
 class AbaloneBoard:
@@ -302,23 +365,34 @@ class AbaloneBoard:
 
     def get_valid_moves(self, player: int) -> np.ndarray:
         """
-        Get all valid moves for the current player.
+        Get all valid moves for the current player using geometric encoding.
         Uses JIT-compiled version for maximum performance.
 
         Returns:
-            np.ndarray of shape [61, 3, 3, 6] - boolean array of legal moves
-            Dimensions: [starting_cell, group_direction, group_size, move_direction]
+            np.ndarray of shape [61, 6, 7] - boolean array of legal moves
+            Dimensions: [front_marble, move_direction, move_type]
+
+            Move types:
+            0: Single marble
+            1: 2-marble inline
+            2: 2-marble lateral right
+            3: 2-marble lateral left
+            4: 3-marble inline
+            5: 3-marble lateral right
+            6: 3-marble lateral left
         """
         # Check cache (cache is per-player)
         if player in self._move_cache:
             return self._move_cache[player]
 
-        # Call JIT-compiled version
-        legal_moves = _jit_get_valid_moves(
+        # Import here to avoid circular dependency
+        from .geometric_moves import _jit_get_valid_moves_geometric
+
+        # Call JIT-compiled geometric version
+        legal_moves = _jit_get_valid_moves_geometric(
             self._board,
             player,
-            self._neighbors,
-            self._group_directions
+            self._neighbors
         )
 
         # Cache result
@@ -326,370 +400,59 @@ class AbaloneBoard:
 
         return legal_moves
 
-    def _is_move_valid(self, cell_idx: int, group_dir_idx: int, group_size_idx: int, move_dir: int, player: int) -> bool:
+    def make_move(self, front_marble: int, move_direction: int, move_type: int, validate: bool = False) -> bool:
         """
-        Check if a SPECIFIC move is valid. Much faster than generating all moves.
-
-        Returns:
-            True if this exact move is legal, False otherwise
-        """
-        board = self._board
-        opponent = 3 - player
-        neighbors = self._neighbors[cell_idx]
-
-        # Single marble move
-        if group_size_idx == 0:
-            target_idx = neighbors[move_dir]
-            if target_idx == -1:
-                return False
-            return board[target_idx] == 0
-
-        # Group moves (2 or 3 marbles)
-        actual_group_dir = self._group_directions[group_dir_idx]
-
-        # Check if group exists
-        second_cell = neighbors[actual_group_dir]
-        if second_cell == -1 or board[second_cell] != player:
-            return False
-
-        # 2-marble group
-        if group_size_idx == 1:
-            # Check if inline or broadside
-            is_inline = (move_dir == actual_group_dir or move_dir == (actual_group_dir + 3) % 6)
-
-            if is_inline:
-                return self._check_inline_move_fast(cell_idx, second_cell, move_dir, player, opponent)
-            else:
-                # Broadside: check targets are empty
-                target1 = neighbors[move_dir]
-                target2 = self._neighbors[second_cell, move_dir]
-                if target1 == -1 or target2 == -1:
-                    return False
-                return board[target1] == 0 and board[target2] == 0
-
-        # 3-marble group
-        else:  # group_size_idx == 2
-            third_cell = self._neighbors[second_cell, actual_group_dir]
-            if third_cell == -1 or board[third_cell] != player:
-                return False
-
-            # Check if inline or broadside
-            is_inline = (move_dir == actual_group_dir or move_dir == (actual_group_dir + 3) % 6)
-
-            if is_inline:
-                return self._check_inline_move_3marbles(cell_idx, second_cell, third_cell, move_dir, player, opponent)
-            else:
-                # Broadside: check targets are empty
-                target1 = neighbors[move_dir]
-                target2 = self._neighbors[second_cell, move_dir]
-                target3 = self._neighbors[third_cell, move_dir]
-                if target1 == -1 or target2 == -1 or target3 == -1:
-                    return False
-                return board[target1] == 0 and board[target2] == 0 and board[target3] == 0
-
-    def _check_inline_move_fast(self, cell1: int, cell2: int, move_dir: int, player: int, opponent: int) -> bool:
-        """Check inline move for 2-marble group. No numpy calls."""
-        board = self._board
-
-        # Determine which cell is front (in direction of movement)
-        if self._neighbors[cell1, move_dir] == cell2:
-            # cell1 -> cell2, so cell2 is front
-            front = cell2
-        elif self._neighbors[cell2, move_dir] == cell1:
-            # cell2 -> cell1, so cell1 is front
-            front = cell1
-        else:
-            return False  # Not inline
-
-        # Check what's in front
-        next_idx = self._neighbors[front, move_dir]
-        if next_idx == -1:
-            return False  # Can't move off board without pushing
-
-        next_val = board[next_idx]
-
-        # Empty: simple move
-        if next_val == 0:
-            return True
-
-        # Opponent: check if we can push
-        if next_val == opponent:
-            # Check if there's 1 opponent and space/edge behind
-            behind_idx = self._neighbors[next_idx, move_dir]
-            if behind_idx == -1:
-                return True  # Expulsion
-            return board[behind_idx] == 0
-
-        return False  # Our own marble
-
-    def _check_inline_move_3marbles(self, cell1: int, cell2: int, cell3: int,
-                                     move_dir: int, player: int, opponent: int) -> bool:
-        """Check inline move for 3-marble group. No numpy calls."""
-        board = self._board
-
-        # Determine front cell
-        front = None
-        if self._neighbors[cell1, move_dir] == cell2 and self._neighbors[cell2, move_dir] == cell3:
-            front = cell3  # cell1 -> cell2 -> cell3
-        elif self._neighbors[cell3, move_dir] == cell2 and self._neighbors[cell2, move_dir] == cell1:
-            front = cell1  # cell3 -> cell2 -> cell1
-        else:
-            return False  # Not inline
-
-        # Check what's in front
-        next_idx = self._neighbors[front, move_dir]
-        if next_idx == -1:
-            return False
-
-        next_val = board[next_idx]
-
-        if next_val == 0:
-            return True
-
-        if next_val == opponent:
-            # Can push 1 or 2 opponents
-            opp_count = 1
-            check_idx = self._neighbors[next_idx, move_dir]
-
-            if check_idx != -1 and board[check_idx] == opponent:
-                opp_count = 2
-                check_idx = self._neighbors[check_idx, move_dir]
-
-            # Check space/edge behind opponents
-            if check_idx == -1:
-                return True  # Expulsion
-            return board[check_idx] == 0
-
-        return False
-
-    def _check_inline_move_valid(
-        self,
-        cell_idx: int,
-        group_dir_idx: int,
-        group_size_idx: int,
-        move_dir: int,
-        player: int,
-        opponent: int
-    ) -> bool:
-        """Check if an inline move is valid (includes both simple and push moves)."""
-        group_size = group_size_idx + 1
-
-        # Get group cells
-        group_mask = self._group_composition[cell_idx, group_dir_idx, group_size_idx]
-        group_cells = np.where(group_mask)[0]
-
-        # Find front cell (the one that doesn't have a group neighbor in move direction)
-        front_idx = None
-        for idx in group_cells:
-            neighbor_idx = self._neighbors[idx, move_dir]
-            # If this neighbor is not in the group, this is the front cell
-            if neighbor_idx == -1 or neighbor_idx not in group_cells:
-                front_idx = idx
-                break
-
-        if front_idx is None:
-            return False  # Shouldn't happen
-
-        # Check what's in front of the group
-        next_idx = self._neighbors[front_idx, move_dir]
-
-        # Case 1: Moving off the board (invalid for inline move without pushing)
-        if next_idx == -1:
-            return False
-
-        next_value = self._board[next_idx]
-
-        # Case 2: Empty space in front - simple inline move
-        if next_value == 0:
-            return True
-
-        # Case 3: Opponent marbles in front - check if we can push
-        if next_value == opponent:
-            # Count opponents in a line
-            opponent_count = 0
-            current_idx = next_idx
-
-            while current_idx != -1 and self._board[current_idx] == opponent:
-                opponent_count += 1
-                if opponent_count >= group_size:
-                    return False  # Too many opponents, can't push
-                current_idx = self._neighbors[current_idx, move_dir]
-
-            # Check space/edge behind opponents
-            if current_idx == -1:
-                return True  # Pushing off board (expulsion)
-
-            return self._board[current_idx] == 0  # Space is empty
-
-        # Case 4: Our own marble in front - invalid (group should have included it)
-        return False
-
-    def _check_push_move(
-        self,
-        cell_idx: int,
-        group_dir_idx: int,
-        group_size_idx: int,
-        move_dir: int,
-        my_marbles: np.ndarray,
-        opponent_marbles: np.ndarray,
-        empty: np.ndarray
-    ) -> bool:
-        """Check if a push move is valid."""
-        group_size = group_size_idx + 1
-
-        # Determine if this is an inline push
-        actual_group_dir = self._group_directions[group_dir_idx]
-        opposite_group_dir = (actual_group_dir + 3) % 6
-        is_inline = (move_dir == actual_group_dir or move_dir == opposite_group_dir)
-
-        if not is_inline:
-            # Broadside move: already checked that targets aren't all empty
-            # so this can't be a simple broadside move
-            return False
-
-        # Inline push: need to check if we're pushing 1-2 opponent marbles
-        # Get the group cells in order (front to back relative to move direction)
-        group_cells_mask = self._group_composition[cell_idx, group_dir_idx, group_size_idx]
-        group_cells = np.where(group_cells_mask)[0]
-
-        # Determine front marble (the one in the direction of movement)
-        # If moving in group direction, the furthest cell is front
-        # If moving opposite, the starting cell is front
-        if move_dir == actual_group_dir:
-            # Moving forward: last cell in group is front
-            front_idx = group_cells[-1]
-        else:
-            # Moving backward: first cell in group is front
-            front_idx = group_cells[0]
-
-        # Check cells in front of the group
-        current_idx = self._neighbors[front_idx, move_dir]
-        if current_idx == -1:
-            return False  # Can't push off the edge in inline move (this direction)
-
-        # Count opponent marbles in a row
-        opponent_count = 0
-        check_idx = current_idx
-
-        while check_idx != -1 and opponent_marbles[check_idx]:
-            opponent_count += 1
-            if opponent_count >= group_size:
-                # Too many opponents, can't push
-                return False
-            check_idx = self._neighbors[check_idx, move_dir]
-
-        if opponent_count == 0:
-            # No opponents to push, this should have been caught as simple move
-            return False
-
-        # We found 1 or 2 opponents (less than our group size)
-        # Check if there's space or edge behind them
-        if check_idx == -1:
-            # Pushing off the board (expulsion) - valid!
-            return True
-
-        # Check if space behind opponents is empty
-        return empty[check_idx]
-
-    def make_move(self, cell_idx: int, group_dir_idx: int, group_size_idx: int, move_dir: int, validate: bool = False) -> bool:
-        """
-        Execute a move on the board.
+        Execute a move on the board using geometric encoding.
 
         Args:
-            cell_idx: Starting cell index (0-60)
-            group_dir_idx: Group direction index (0-2)
-            group_size_idx: Group size index (0=1 marble, 1=2 marbles, 2=3 marbles)
-            move_dir: Movement direction (0-5)
+            front_marble: Front marble cell index (0-60)
+            move_direction: Direction of movement (0-5)
+            move_type: Type of move (0-6):
+                0: Single marble
+                1: 2-marble inline
+                2: 2-marble lateral right
+                3: 2-marble lateral left
+                4: 3-marble inline
+                5: 3-marble lateral right
+                6: 3-marble lateral left
             validate: If True, check if move is legal (slower). Default False for MCTS performance.
-                     WARNING: With validate=False, YOU must ensure the move is valid!
-                     Only use validate=False with moves from get_valid_moves().
 
         Returns:
             True if move was successful, False otherwise
         """
         # Bounds check (fast, prevents crashes)
-        if cell_idx < 0 or cell_idx >= 61:
+        if front_marble < 0 or front_marble >= 61:
             return False
-        if group_dir_idx < 0 or group_dir_idx >= 3:
+        if move_direction < 0 or move_direction >= 6:
             return False
-        if group_size_idx < 0 or group_size_idx >= 3:
-            return False
-        if move_dir < 0 or move_dir >= 6:
+        if move_type < 0 or move_type >= 7:
             return False
 
-        # Get the current player from the starting cell
-        player = self._board[cell_idx]
+        # Get the current player from the front marble
+        player = self._board[front_marble]
         if player == 0:
             return False
 
-        # Full validation - check THIS specific move only (not all moves)
+        # Full validation - check THIS specific move only
         if validate:
-            if not self._is_move_valid(cell_idx, group_dir_idx, group_size_idx, move_dir, player):
+            valid_moves = self.get_valid_moves(player)
+            if not valid_moves[front_marble, move_direction, move_type]:
                 return False
 
-        # Get group cells
-        group_cells_mask = self._group_composition[cell_idx, group_dir_idx, group_size_idx]
-        group_cells = np.where(group_cells_mask)[0]
+        # Execute the move using JIT-compiled geometric implementation
+        success = _make_move_geometric_jit(
+            self._board,
+            player,
+            front_marble,
+            move_direction,
+            move_type,
+            self._neighbors
+        )
 
-        # Determine move type
-        actual_group_dir = self._group_directions[group_dir_idx] if group_size_idx > 0 else 0
-        opposite_group_dir = (actual_group_dir + 3) % 6
-        is_inline = (move_dir == actual_group_dir or move_dir == opposite_group_dir)
+        if success:
+            self._move_cache.clear()
 
-        if is_inline and len(group_cells) >= 2:
-            # Inline move - may involve pushing
-            self._execute_inline_move(group_cells, move_dir, player)
-        else:
-            # Broadside or single marble move
-            self._execute_simple_move(group_cells, move_dir)
-
-        self._move_cache.clear()
-        return True
-
-    def _execute_simple_move(self, group_cells: np.ndarray, move_dir: int):
-        """Execute a simple move (no pushing)."""
-        # Move each marble in the group
-        for cell_idx in group_cells:
-            target_idx = self._neighbors[cell_idx, move_dir]
-            if target_idx != -1:
-                self._board[target_idx] = self._board[cell_idx]
-                self._board[cell_idx] = 0
-
-    def _execute_inline_move(self, group_cells: np.ndarray, move_dir: int, player: int):
-        """Execute an inline move (may involve pushing opponents)."""
-        opponent = 3 - player
-
-        # Build push chain FROM BACK TO FRONT (in movement order)
-        # Find which end is in the direction of movement
-        # The front marble is the one whose neighbor in move_dir is NOT in the group
-        if len(group_cells) > 1 and self._neighbors[group_cells[0], move_dir] == group_cells[1]:
-            # First cell connects to second cell in move_dir, so first cell is back
-            front_idx = group_cells[-1]
-            push_chain = list(group_cells)  # Back to front: [back, ..., front]
-        else:
-            # Last cell is back (or single marble)
-            front_idx = group_cells[0]
-            push_chain = list(reversed(group_cells))  # Back to front: [back, ..., front]
-
-        # Add opponent marbles to the front of the chain
-        current_idx = self._neighbors[front_idx, move_dir]
-        while current_idx != -1 and self._board[current_idx] == opponent:
-            push_chain.append(current_idx)
-            current_idx = self._neighbors[current_idx, move_dir]
-
-        # Execute push from FRONT to BACK (reverse order to avoid overwriting)
-        # This way we move the frontmost marble first, making space for the others
-        for i in range(len(push_chain) - 1, -1, -1):
-            cell_idx = push_chain[i]
-            target_idx = self._neighbors[cell_idx, move_dir]
-
-            if target_idx != -1:
-                # Move marble to target
-                self._board[target_idx] = self._board[cell_idx]
-
-        # Clear the source cell of the backmost marble (which is now empty)
-        # The back marble is push_chain[0]
-        self._board[push_chain[0]] = 0
+        return success
 
     def get_state(self, fast_mode=False) -> np.ndarray:
         """
@@ -748,12 +511,12 @@ class AbaloneBoard:
         """Flip the state for player 2's perspective (180-degree rotation)."""
         flipped_state = np.zeros_like(state)
 
-        # Create flipped index mapping
+        # Create flipped index mapping using class methods
         flipped_indices = np.zeros(61, dtype=np.int32)
         for idx in range(61):
-            x, y = self._idx_to_hex[idx]
+            x, y = AbaloneBoard.idx_to_hex(idx)
             flipped_hex = (-x, -y)
-            flipped_indices[idx] = self._hex_to_idx[flipped_hex]
+            flipped_indices[idx] = AbaloneBoard.hex_to_idx(flipped_hex)
 
         # Flip occupancy with position reversal
         flipped_state[0] = state[0][flipped_indices]
@@ -774,13 +537,29 @@ class AbaloneBoard:
 
         return flipped_state
 
-    def _index_to_coord(self, index: int) -> Tuple[int, int]:
-        """Convert 1D index (0-60) back to axial coordinates."""
-        return self._idx_to_hex[index]
+    def flip_board_for_player_2(self) -> np.ndarray:
+        """Flip the board array for player 2's perspective (180-degree rotation with player swap).
 
-    def _coord_to_index(self, coord: Tuple[int, int]) -> int:
-        """Convert axial coordinates to 1D index."""
-        return self._hex_to_idx[coord]
+        Returns:
+            np.ndarray: Flipped board array where positions are rotated and players are swapped
+        """
+        flipped_board = np.zeros(61, dtype=np.int8)
+
+        # Create flipped index mapping (cached computation)
+        for idx in range(61):
+            x, y = AbaloneBoard.idx_to_hex(idx)
+            flipped_hex = (-x, -y)
+            flipped_idx = AbaloneBoard.hex_to_idx(flipped_hex)
+
+            # Swap players: 1->2, 2->1, 0->0
+            if self._board[idx] == 1:
+                flipped_board[flipped_idx] = 2
+            elif self._board[idx] == 2:
+                flipped_board[flipped_idx] = 1
+            else:
+                flipped_board[flipped_idx] = 0
+
+        return flipped_board
 
     def empty_board(self) -> None:
         """Reset the board to empty state (all zeros) (backward compatibility)."""
@@ -790,23 +569,6 @@ class AbaloneBoard:
     def __str__(self) -> str:
         """String representation of the board."""
         return visualize_board(self)
-
-    # Helper methods for compatibility with old interface
-    def get_valid_moves_list(self, player: int) -> List[Tuple]:
-        """
-        Get valid moves as a list of tuples (for compatibility).
-
-        Returns:
-            List of (cell_idx, group_dir_idx, group_size_idx, move_dir) tuples
-        """
-        legal_moves = self.get_valid_moves(player)
-        move_list = []
-
-        indices = np.argwhere(legal_moves)
-        for cell_idx, group_dir_idx, group_size_idx, move_dir in indices:
-            move_list.append((cell_idx, group_dir_idx, group_size_idx, move_dir))
-
-        return move_list
 
     @classmethod
     def idx_to_hex(cls, idx: int) -> Tuple[int, int]:

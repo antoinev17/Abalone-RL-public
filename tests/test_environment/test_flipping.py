@@ -1,3 +1,4 @@
+from environment.board import AbaloneBoard
 import numpy as np
 import pytest
 from environment.abalone_env import AbaloneEnv
@@ -28,22 +29,22 @@ def test_flip_state_for_player_2():
     flipped_state = env.board.flip_state_for_player_2(state)
     
     # Check Black marbles (L shape) are now White marbles in mirrored positions
-    assert flipped_state[2][env.board._coord_to_index((1, 1))] == 1  # Original Black -> White
-    assert flipped_state[2][env.board._coord_to_index((1, 0))] == 1
-    assert flipped_state[2][env.board._coord_to_index((1, -1))] == 1
-    assert flipped_state[2][env.board._coord_to_index((0, 1))] == 1
+    assert flipped_state[2][env.AbaloneBoard.hex_to_idx((1, 1))] == 1  # Original Black -> White
+    assert flipped_state[2][env.AbaloneBoard.hex_to_idx((1, 0))] == 1
+    assert flipped_state[2][env.AbaloneBoard.hex_to_idx((1, -1))] == 1
+    assert flipped_state[2][env.AbaloneBoard.hex_to_idx((0, 1))] == 1
     
     # Check White marbles are now Black marbles in mirrored positions
-    assert flipped_state[1][env.board._coord_to_index((-1, 0))] == 1  # Original White -> Black
-    assert flipped_state[1][env.board._coord_to_index((-1, -1))] == 1
-    assert flipped_state[1][env.board._coord_to_index((0, -1))] == 1
+    assert flipped_state[1][env.AbaloneBoard.hex_to_idx((-1, 0))] == 1  # Original White -> Black
+    assert flipped_state[1][env.AbaloneBoard.hex_to_idx((-1, -1))] == 1
+    assert flipped_state[1][env.AbaloneBoard.hex_to_idx((0, -1))] == 1
     
     # Check empty spaces are also mirrored correctly
     # If a position was empty, its mirror position should be empty
     empty_pos = (-1, 2)  # Choose a position we know is empty
     mirror_pos = (1, -2)  # Its mirror position
-    empty_idx = env.board._coord_to_index(empty_pos)
-    mirror_idx = env.board._coord_to_index(mirror_pos)
+    empty_idx = env.AbaloneBoard.hex_to_idx(empty_pos)
+    mirror_idx = env.AbaloneBoard.hex_to_idx(mirror_pos)
     assert state[0][empty_idx] == 1  # Original position is empty
     assert flipped_state[0][mirror_idx] == 1  # Mirrored position should be empty
     
@@ -265,7 +266,7 @@ def test_flip_state_and_action_symmetry():
     # Convert flipped state back to board
     env.board.empty_board()
     for idx in range(61):
-        x, y = env.board._index_to_coord(idx)
+        x, y = env.AbaloneBoard.idx_to_hex(idx)
         if flipped_state[1][idx] == 1:  # Black
             env.board.board[x, y] = 1
         elif flipped_state[2][idx] == 1:  # White

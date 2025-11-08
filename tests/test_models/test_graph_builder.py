@@ -97,10 +97,10 @@ def test_state_to_graph_features():
     
     # Get indices for test positions
     center_pos = (0, 0)
-    center_idx = graph_builder.board._coord_to_index(center_pos)
+    center_idx = graph_builder.AbaloneBoard.hex_to_idx(center_pos)
     
     neighbor_pos = (1, 0)
-    neighbor_idx = graph_builder.board._coord_to_index(neighbor_pos)
+    neighbor_idx = graph_builder.AbaloneBoard.hex_to_idx(neighbor_pos)
     
     # Set state values
     dummy_state[0, center_idx] = 1.0  # Black marble at center
@@ -108,7 +108,7 @@ def test_state_to_graph_features():
     
     # Set distance values
     for pos in graph_builder.valid_positions:
-        idx = graph_builder.board._coord_to_index(pos)
+        idx = graph_builder.AbaloneBoard.hex_to_idx(pos)
         # Distance to center
         dist_to_center = (abs(pos[0]) + abs(pos[1]) + abs(-pos[0]-pos[1])) / 8.0
         # Distance to border
@@ -159,8 +159,8 @@ def test_batch_state_to_graph():
     dummy_state2 = np.zeros((9, 61), dtype=np.float32)
     
     # Set some features to differentiate the states
-    center_idx = graph_builder.board._coord_to_index((0, 0))
-    neighbor_idx = graph_builder.board._coord_to_index((1, 0))
+    center_idx = graph_builder.AbaloneBoard.hex_to_idx((0, 0))
+    neighbor_idx = graph_builder.AbaloneBoard.hex_to_idx((1, 0))
     
     # State 1: Black at center, White at neighbor
     dummy_state1[0, center_idx] = 1.0
@@ -173,7 +173,7 @@ def test_batch_state_to_graph():
     # Set distance values for both states
     for state in [dummy_state1, dummy_state2]:
         for pos in graph_builder.valid_positions:
-            idx = graph_builder.board._coord_to_index(pos)
+            idx = graph_builder.AbaloneBoard.hex_to_idx(pos)
             dist_to_center = (max(abs(pos[0]), abs(pos[1])) if pos[0] * pos[1] >= 0 else abs(pos[0]) + abs(pos[1])) /  4.0
             dist_to_border = 1.0 - dist_to_center
             state[3, idx] = dist_to_center

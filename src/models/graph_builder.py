@@ -1,7 +1,7 @@
 import torch
 import numpy as np
 from typing import Tuple, Dict, List, Set
-from environment.board import AbaloneBoard
+from src.environment.board import AbaloneBoard
 import torch.nn as nn
 from numba import njit
 

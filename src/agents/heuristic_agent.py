@@ -1,22 +1,20 @@
 import random
 import numpy as np
 import sys
-from typing import List, Tuple, Dict
-from environment import AbaloneBoard
-from environment import AbaloneEnv
-import copy
+from typing import List
+from src.environment.board import AbaloneBoard
 
 class HeuristicAgent:
     """A smarter agent that uses heuristics to evaluate moves."""
     
-    def __init__(self, player: int, max_check_moves: int = 50,
+    def __init__(self, player: int = 2, max_check_moves: int = 50,
                  material_weight: float = 35.0,
                  position_weight: float = 3.0,
                  cohesion_weight: float = 2.0,
                  edge_advantage_weight: float = 5.0,
                  center_bias: float = 1.9):
         """Initialize the agent.
-        
+
         Args:
             player: The player number (1 for black, 2 for white)
             max_check_moves: Maximum number of moves to check
@@ -29,20 +27,17 @@ class HeuristicAgent:
         self.player = player
         self.opponent = 3 - player
         self.max_check_moves = max_check_moves
-        
+
         # Store evaluation weights
         self.material_weight = material_weight
         self.position_weight = position_weight
         self.cohesion_weight = cohesion_weight
         self.edge_advantage_weight = edge_advantage_weight
         self.center_bias = center_bias
-        
+
         # Position weights for board evaluation (center positions are worth more)
         self.position_weights = self._initialize_position_weights()
-        # Create an environment instance for move conversion
-        config = type('Config', (), {'environment': type('Env', (), {'board_size': 9})})()
-        self.env = AbaloneEnv(config)
-        
+
         # Set to track seen states
         self.seen_states = set()
         
@@ -52,12 +47,12 @@ class HeuristicAgent:
         """
         weights = np.zeros(61)
         max_distance = 4  # Maximum distance from center
-        
+
         for i in range(61):
-            x, y = self._index_to_coord(i)
+            x, y = AbaloneBoard.idx_to_hex(i)
             # Use the correct distance calculation for hexagonal board
             dist_from_center = max(abs(x), abs(y)) if x * y >= 0 else abs(x) + abs(y)
-            
+
             # Apply center bias if specified
             if self.center_bias != 1.0:
                 adjusted_distance = dist_from_center ** self.center_bias
@@ -66,80 +61,78 @@ class HeuristicAgent:
             else:
                 # Standard linear distance weighting
                 weights[i] = 1.0 - (dist_from_center / max_distance)
-                
+
         return weights
         
     def select_action(self, board_state: AbaloneBoard):
-        """Select action based on heuristic evaluation."""
-   
+        """Select action based on heuristic evaluation using geometric encoding."""
+
         # Reset seen states at the start of each game
         if not self.seen_states:
             self.seen_states = set()
 
-        # Get valid moves and actions
+        # Get valid moves using geometric encoding (shape: [61, 6, 7])
         valid_moves = board_state.get_valid_moves(self.player)
-        if not valid_moves:
+
+        # Count total valid moves
+        total_valid = np.sum(valid_moves)
+        if total_valid == 0:
             return None  # No valid moves
-            
-        # Try up to max_check_moves random valid moves instead of all possible moves
+
+        # Collect all valid actions
+        valid_actions = []
+        for front_marble in range(61):
+            for move_direction in range(6):
+                for move_type in range(7):
+                    if valid_moves[front_marble, move_direction, move_type]:
+                        # Encode to action index
+                        action_idx = front_marble * 42 + move_direction * 7 + move_type
+                        valid_actions.append((front_marble, move_direction, move_type, action_idx))
+
+        # Try up to max_check_moves random valid moves
+        moves_to_try = min(self.max_check_moves, len(valid_actions))
+        sampled_actions = random.sample(valid_actions, moves_to_try)
+
+        # Create a simulation board that we'll reuse
+        sim_board = board_state.copy()
+
         best_action = None
         best_score = float('-inf')
-        moves_to_try = min(self.max_check_moves, len(valid_moves))
-        
-        # Sample from valid_moves and keep both player moves and complete moves
-        move_pairs = random.sample(list(valid_moves.items()), moves_to_try)
-        
-        # Create a simulation board that we'll reuse
-        sim_board = AbaloneBoard(size=9)
-        
-        for player_move, complete_move in move_pairs:
+
+        for front_marble, move_direction, move_type, action_idx in sampled_actions:
             try:
-                # Get action encoding first (to validate the move)
-                encoded_action = self.env._move_to_action(player_move)
-                
-                # Use the BoardAccessor's copy method to efficiently copy the current board state
-                sim_board.board = board_state.board.copy()
-                
-                # Apply the move directly to the simulation board
-                for from_pos, to_pos in complete_move:
-                    if to_pos is None:  # Expulsion move
-                        sim_board.board[from_pos] = 0
-                    else:
-                        # Get the marble at the starting position
-                        marble = sim_board.board[from_pos]
-                        
-                        # Move the marble
-                        sim_board.board[to_pos] = marble
-                        sim_board.board[from_pos] = 0
-                
+                # Copy the current board state
+                sim_board._board = board_state._board.copy()
+                sim_board._move_cache.clear()
+
+                # Apply the move to the simulation board
+                success = sim_board.make_move(front_marble, move_direction, move_type, validate=False)
+
+                if not success:
+                    continue
+
                 # Get the state for evaluation
                 observation = sim_board.get_state(fast_mode=True)
-                
+
                 # Evaluate the resulting position
                 score = self._evaluate_position(observation)
 
                 # Update best move if this is better
                 if score > best_score:
                     best_score = score
-                    best_action = encoded_action
+                    best_action = action_idx
                     # Add the resulting state to seen states
                     player_positions = tuple(sorted(np.where(observation[self.player] == 1)[0]))
                     self.seen_states.add(player_positions)
 
-            except ValueError:
-                # Skip moves that can't be encoded
+            except Exception as e:
+                # Skip moves that fail
                 continue
-        
-        if best_action is None:
-            # If no valid moves were found, try one more time with a different random sample
-            move_pairs = random.sample(list(valid_moves.items()), moves_to_try)
-            for player_move, _ in move_pairs:
-                try:
-                    return self.env._move_to_action(player_move)
-                except ValueError:
-                    continue
-            return -1  # If still no valid moves found
-            
+
+        if best_action is None and len(valid_actions) > 0:
+            # Fallback: return first valid action
+            return valid_actions[0][3]
+
         return best_action
     
     def _evaluate_position(self, board_state) -> float:
@@ -170,26 +163,26 @@ class HeuristicAgent:
     
     def _evaluate_edge_advantage(self, my_positions: List[int], opponent_positions: List[int]) -> float:
         """Evaluate advantage based on opponent marbles being on the edge.
-        
+
         Args:
             my_positions: List of indices representing my marbles
             opponent_positions: List of indices representing opponent marbles
-            
+
         Returns:
             float: Score reflecting edge advantage (number of opponent marbles on edge)
         """
         # Count opponent marbles that are on the edge (distance = 4)
         edge_marbles = 0
-        
+
         for pos in opponent_positions:
-            x, y = self._index_to_coord(pos)
+            x, y = AbaloneBoard.idx_to_hex(pos)
             # Use the correct distance calculation for hexagonal board
             dist_from_center = max(abs(x), abs(y)) if x * y >= 0 else abs(x) + abs(y)
-            
+
             # Marble is on the edge
             if dist_from_center == 4:
                 edge_marbles += 1
-        
+
         # Return raw count - the weight is applied in _evaluate_position
         return edge_marbles
     
@@ -197,59 +190,31 @@ class HeuristicAgent:
         """Faster cohesion calculation focusing on immediate neighbors, normalized by marble count."""
         if not positions:
             return 0.0
-            
+
         # Convert positions to set for O(1) lookup
         pos_set = set(positions)
         cohesion = 0.0
-        
+
         # Only check immediate neighbors
         for pos in positions:
-            x, y = self._index_to_coord(pos)
+            x, y = AbaloneBoard.idx_to_hex(pos)
             # Check the six adjacent positions
             for dx, dy in [(1,0), (-1,0), (0,1), (0,-1), (1,1), (-1,-1)]:
                 new_x, new_y = x + dx, y + dy
                 # Check validity before conversion to index
-                if self.env.board.is_valid_position((new_x, new_y)):
-                    neighbor_pos = self._coord_to_index((new_x, new_y))
+                try:
+                    neighbor_pos = AbaloneBoard.hex_to_idx((new_x, new_y))
                     if neighbor_pos in pos_set:
                         cohesion += 1.0
-        
+                except KeyError:
+                    # Invalid position, skip
+                    continue
+
         # Normalize by number of marbles minus 1 (to avoid division by zero for single marbles)
         # This prevents cohesion from being artificially high just because there are many marbles
         normalized_cohesion = (cohesion / 2.0) / max(1, len(positions) - 1)
-                    
-        return normalized_cohesion
-        
-    def _index_to_coord(self, index: int) -> Tuple[int, int]:
-        """Convert 1D index (0-60) to board coordinates."""
-        row = 0
-        row_start = 0
-        while index >= row_start + (5 + row if row <= 4 else 13 - row):
-            row_start += 5 + row if row <= 4 else 13 - row
-            row += 1
-            
-        y = 4 - row
-        
-        if row <= 4:
-            x = (index - row_start) + (-row)
-        else:
-            x = (index - row_start) + (-4)
-            
-        return (x, y)
-        
-    def _coord_to_index(self, pos: Tuple[int, int]) -> int:
-        """Convert board coordinates to 1D index (0-60)."""
-        x, y = pos
-        row = 4 - y
-        
-        row_start = sum(5 + i if i <= 4 else 13 - i for i in range(row))
-        
-        if row <= 4:
-            x_offset = x - (-row)
-        else:
-            x_offset = x - (-4)
-            
-        return row_start + x_offset 
+
+        return normalized_cohesion 
 
     def __str__(self):
         """String representation of the agent with its parameters."""

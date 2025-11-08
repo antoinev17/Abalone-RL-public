@@ -36,15 +36,14 @@ class AbaloneEnv(gym.Env):
     def _calculate_total_moves(self, board_size):
         """Calculate total possible moves based on board size.
 
-        Action encoding: [cell_idx, group_dir_idx, group_size_idx, move_dir]
-        - cell_idx: 0-60 (61 positions)
-        - group_dir_idx: 0-2 (3 group directions)
-        - group_size_idx: 0-2 (1, 2, or 3 marbles)
-        - move_dir: 0-5 (6 movement directions)
+        NEW Geometric Action Encoding: [front_marble, move_direction, move_type]
+        - front_marble: 0-60 (61 positions)
+        - move_direction: 0-5 (6 directions)
+        - move_type: 0-6 (7 types: single, 2-inline, 2-lat-R, 2-lat-L, 3-inline, 3-lat-R, 3-lat-L)
 
-        Total: 61 × 3 × 3 × 6 = 3,294 actions
+        Total: 61 × 6 × 7 = 2,562 actions (22.2% smaller than old encoding)
         """
-        return 61 * 3 * 3 * 6
+        return 61 * 6 * 7
     
     def reset(self, seed=None, fast_mode=True):
         super().reset(seed=seed)
@@ -64,20 +63,17 @@ class AbaloneEnv(gym.Env):
         """Execute one time step within the environment.
 
         Args:
-            action: The action to take (encoded as single integer)
+            action: The action to take (encoded as single integer using geometric encoding)
             fast_mode: If True, use fast state computation. Default True for performance.
         """
-        # Decode action: action = cell_idx * (3*3*6) + group_dir_idx * (3*6) + group_size_idx * 6 + move_dir
-        move_dir = action % 6
-        action = action // 6
-        group_size_idx = action % 3
-        action = action // 3
-        group_dir_idx = action % 3
-        action = action // 3
-        cell_idx = action
+        # Decode action using geometric encoding: action = front_marble * 42 + move_direction * 7 + move_type
+        move_type = action % 7
+        action = action // 7
+        move_direction = action % 6
+        front_marble = action // 6
 
         # Validate action bounds
-        if cell_idx >= 61 or cell_idx < 0:
+        if front_marble >= 61 or front_marble < 0:
             return self._get_observation(fast_mode=fast_mode), -10, True, False, {"invalid_move": True}
 
         # Initialize tracking for current player's action effects
@@ -86,11 +82,11 @@ class AbaloneEnv(gym.Env):
 
         # Check if move is valid using the board's get_valid_moves
         valid_moves = self.board.get_valid_moves(self.current_player)
-        if not valid_moves[cell_idx, group_dir_idx, group_size_idx, move_dir]:
+        if not valid_moves[front_marble, move_direction, move_type]:
             return self._get_observation(fast_mode=fast_mode), -10, True, False, {"invalid_move": True}
 
         # Make the move (without validation since we just checked)
-        success = self.board.make_move(cell_idx, group_dir_idx, group_size_idx, move_dir, validate=False)
+        success = self.board.make_move(front_marble, move_direction, move_type, validate=False)
 
         if not success:
             return self._get_observation(fast_mode=fast_mode), -10, True, False, {"invalid_move": True}
@@ -127,28 +123,23 @@ class AbaloneEnv(gym.Env):
         return self.board.get_state(fast_mode=fast_mode)
     
     def decode_action(self, action):
-        """Decode action into its components.
+        """Decode action into its components using geometric encoding.
 
-        New encoding: action = cell_idx * 54 + group_dir_idx * 18 + group_size_idx * 6 + move_dir
+        Geometric encoding: action = front_marble * 42 + move_direction * 7 + move_type
 
         Returns:
-            tuple: (cell_idx, group_dir_idx, group_size_idx, move_dir)
+            tuple: (front_marble, move_direction, move_type)
         """
-        move_dir = action % 6
-        action = action // 6
-        group_size_idx = action % 3
-        action = action // 3
-        group_dir_idx = action % 3
-        action = action // 3
-        cell_idx = action
-        return cell_idx, group_dir_idx, group_size_idx, move_dir
+        from .geometric_actions import decode_geometric_action
+        return decode_geometric_action(action)
 
-    def encode_action(self, cell_idx, group_dir_idx, group_size_idx, move_dir):
-        """Encode action components into a single integer.
+    def encode_action(self, front_marble, move_direction, move_type):
+        """Encode action components into a single integer using geometric encoding.
 
-        New encoding: action = cell_idx * 54 + group_dir_idx * 18 + group_size_idx * 6 + move_dir
+        Geometric encoding: action = front_marble * 42 + move_direction * 7 + move_type
         """
-        return cell_idx * 54 + group_dir_idx * 18 + group_size_idx * 6 + move_dir
+        from .geometric_actions import encode_geometric_action
+        return encode_geometric_action(front_marble, move_direction, move_type)
     
     def _check_win(self):
         """Check if the game is over and determine winner.
@@ -220,9 +211,9 @@ class AbaloneEnv(gym.Env):
         # Calculate positional score
         positional_score = 0
         opponent_positional_score = 0
-        
+
         for pos, weight in position_weights.items():
-            idx = self.board._coord_to_index(pos)
+            idx = AbaloneBoard.hex_to_idx(pos)
             if player_marbles[idx] == 1:
                 positional_score += weight
             if opponent_marbles[idx] == 1:
@@ -248,38 +239,35 @@ class AbaloneEnv(gym.Env):
         
         return reward
     
-
     def flip_action_for_player_2(self, action_idx):
         """
         Convert an action from player 2's perspective to actual board position.
         Uses central symmetry: flips the cell index and reverses the move direction.
 
         Args:
-            action_idx: Action index from player 2's perspective
+            action_idx: Action index from player 2's perspective (geometric encoding)
 
         Returns:
             Flipped action index for actual board execution, or -1 if invalid
         """
         try:
-            # Decode the action
-            cell_idx, group_dir_idx, group_size_idx, move_dir = self.decode_action(action_idx)
+            # Decode the geometric action
+            front_marble, move_direction, move_type = self.decode_action(action_idx)
 
-            # Flip the cell position through central symmetry
-            hex_pos = self.board._index_to_coord(cell_idx)
+            # Flip the front_marble position through central symmetry
+            hex_pos = AbaloneBoard.idx_to_hex(front_marble)
             flipped_hex = (-hex_pos[0], -hex_pos[1])
-            flipped_cell_idx = self.board._coord_to_index(flipped_hex)
+            flipped_front_marble = AbaloneBoard.hex_to_idx(flipped_hex)
 
             # Flip the move direction (opposite direction)
             # Directions: 0=right, 1=top-right, 2=top-left, 3=left, 4=bottom-left, 5=bottom-right
-            flipped_move_dir = (move_dir + 3) % 6
+            flipped_move_direction = (move_direction + 3) % 6
 
-            # Group direction also needs to be flipped
-            # Group directions map: 0->0, 1->2, 2->1 (the three unique axes)
-            # But with central symmetry, the same axis remains the same
-            # Actually, let me think: group_dir 0 is right (dir 0), flipped is left (dir 3)
-            # So group_dir should stay the same because it's a relative direction within the group
+            # move_type stays the same (geometric encoding is symmetric)
+            # SINGLE_MARBLE, INLINE_2, LATERAL_2_RIGHT, LATERAL_2_LEFT, etc.
+            flipped_move_type = move_type  # SINGLE_MARBLE, INLINE_2, INLINE_3
 
             # Encode the flipped action
-            return self.encode_action(flipped_cell_idx, group_dir_idx, group_size_idx, flipped_move_dir)
+            return self.encode_action(flipped_front_marble, flipped_move_direction, flipped_move_type)
         except (KeyError, IndexError):
             return -1

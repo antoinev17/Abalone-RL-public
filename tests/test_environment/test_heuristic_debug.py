@@ -31,11 +31,11 @@ class TestHeuristicDebug:
         
         # Setup a board with black having more pieces
         for i in range(10):
-            pos = board._index_to_coord(i)
+            pos = AbaloneBoard.idx_to_hex(i)
             board.board[pos] = 1  # 10 black marbles
         
         for i in range(10, 16):
-            pos = board._index_to_coord(i)
+            pos = AbaloneBoard.idx_to_hex(i)
             board.board[pos] = 2  # 6 white marbles
         
         state = board.get_state(fast_mode=True)
@@ -82,11 +82,11 @@ class TestHeuristicDebug:
         
         # Add some other pieces
         for i in range(10, 20):
-            pos = board._index_to_coord(i)
+            pos = AbaloneBoard.idx_to_hex(i)
             board.board[pos] = 1  # Black marbles
         
         for i in range(20, 30):
-            pos = board._index_to_coord(i)
+            pos = AbaloneBoard.idx_to_hex(i)
             board.board[pos] = 2  # White marbles
         
         # Set current player to black
@@ -127,11 +127,11 @@ class TestHeuristicDebug:
         
         # Add some other pieces
         for i in range(5, 15):
-            pos = board._index_to_coord(i)
+            pos = AbaloneBoard.idx_to_hex(i)
             board.board[pos] = 1  # Black marbles
         
         for i in range(15, 25):
-            pos = board._index_to_coord(i)
+            pos = AbaloneBoard.idx_to_hex(i)
             board.board[pos] = 2  # White marbles
         
         # Set current player to black

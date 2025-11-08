@@ -4,7 +4,7 @@ JIT-compiled geometric move generation for Abalone.
 
 import numpy as np
 from numba import njit
-from environment.geometric_actions import (
+from .geometric_actions import (
     SINGLE_MARBLE, INLINE_2, LATERAL_2_RIGHT, LATERAL_2_LEFT,
     INLINE_3, LATERAL_3_RIGHT, LATERAL_3_LEFT
 )
@@ -79,7 +79,6 @@ def _jit_get_valid_moves_geometric(board, player, neighbors):
         valid_moves: Boolean array [61, 6, 7] indicating valid moves
     """
     valid_moves = np.zeros((61, 6, 7), dtype=np.bool_)
-    opponent = 3 - player
 
     # For each potential front marble
     for front_marble in range(61):
@@ -94,20 +93,11 @@ def _jit_get_valid_moves_geometric(board, player, neighbors):
             left_dir = (move_dir + 4) % 6
 
             # Type 0: Single marble move
+            # Single marble can ONLY move to empty space, CANNOT push
             target = neighbors[front_marble, move_dir]
-            if target != -1:
-                if board[target] == 0:
-                    # Empty - valid
-                    valid_moves[front_marble, move_dir, SINGLE_MARBLE] = True
-                elif board[target] == opponent:
-                    # Can we push one opponent?
-                    behind_opponent = neighbors[target, move_dir]
-                    if behind_opponent == -1:
-                        # Push off edge
-                        valid_moves[front_marble, move_dir, SINGLE_MARBLE] = True
-                    elif board[behind_opponent] == 0:
-                        # Empty behind opponent
-                        valid_moves[front_marble, move_dir, SINGLE_MARBLE] = True
+            if target != -1 and board[target] == 0:
+                # Empty - valid
+                valid_moves[front_marble, move_dir, SINGLE_MARBLE] = True
 
             # Type 1: 2-marble inline
             # Need a marble behind us (opposite of move direction)
@@ -186,7 +176,7 @@ if __name__ == "__main__":
     # Import board
     import sys
     sys.path.insert(0, 'src')
-    from environment.board import AbaloneBoard
+    from .board import AbaloneBoard
 
     board = AbaloneBoard()
     board.initialize_board()

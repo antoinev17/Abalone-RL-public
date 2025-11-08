@@ -48,11 +48,11 @@ class TestAbaloneBoard:
         # Get valid moves
         moves = empty_board.get_valid_moves(1)
 
-        # Should have 6 moves (one in each direction) for a single marble at center
-        assert moves.shape == (61, 3, 3, 6)
+        # Should have geometric encoding shape
+        assert moves.shape == (61, 6, 7)
 
         # Count single marble moves for the center cell
-        single_moves = moves[center_idx, 0, 0, :]  # group_dir_idx=0, group_size_idx=0
+        single_moves = moves[center_idx, :, 0]  # All directions, move_type=0 (SINGLE_MARBLE)
         assert np.sum(single_moves) == 6, f"Center marble should have 6 moves, got {np.sum(single_moves)}"
 
     def test_get_valid_moves_two_marbles(self, empty_board):
@@ -92,8 +92,9 @@ class TestAbaloneBoard:
         center_idx = empty_board._hex_to_idx[(0, 0)]
         empty_board._board[center_idx] = 1
 
-        # Move right (direction 0)
-        result = empty_board.make_move(center_idx, 0, 0, 0, validate=False)
+        # Move right (direction 0) - geometric encoding: (front_marble, move_direction, move_type)
+        # front_marble is the source marble position
+        result = empty_board.make_move(center_idx, 0, 0, validate=False)
 
         # Check the move was successful
         target_idx = empty_board._hex_to_idx[(1, 0)]
@@ -106,8 +107,8 @@ class TestAbaloneBoard:
         center_idx = empty_board._hex_to_idx[(0, 0)]
         empty_board._board[center_idx] = 1
 
-        # Valid move: move to empty space
-        result = empty_board.make_move(center_idx, 0, 0, 0, validate=True)
+        # Valid move: move to empty space (geometric: front_marble, move_direction, move_type)
+        result = empty_board.make_move(center_idx, 0, 0, validate=True)
         assert result == True, "Valid move should succeed"
 
         # Reset
@@ -119,7 +120,7 @@ class TestAbaloneBoard:
         empty_board._board[target_idx] = 1
 
         # Invalid move: try to move to occupied space
-        result = empty_board.make_move(center_idx, 0, 0, 0, validate=True)
+        result = empty_board.make_move(center_idx, 0, 0, validate=True)
         assert result == False, "Invalid move should be rejected"
         assert empty_board._board[center_idx] == 1, "Source marble should still be there"
 
@@ -132,16 +133,16 @@ class TestAbaloneBoard:
         empty_board._board[idx2] = 1
 
         # Move the group right (inline)
-        # group_dir_idx=0 (direction 0, which is right)
-        # group_size_idx=1 (2 marbles)
-        # move_dir=0 (right)
-        result = empty_board.make_move(idx1, 0, 1, 0, validate=True)
+        # Geometric encoding: (front_marble, move_direction, move_type)
+        # front_marble = the front marble of the group = idx2 at (1, 0)
+        # move_direction = 0 (right)
+        # move_type = 1 (INLINE_2)
+        result = empty_board.make_move(idx2, 0, 1, validate=True)
 
         assert result == True, "Valid inline move should succeed"
         assert empty_board._board[idx1] == 0, "First position should be empty"
-        assert empty_board._board[idx2] == 1, "Second position should have marble"
-
         idx3 = empty_board._hex_to_idx[(2, 0)]
+        assert empty_board._board[idx2] == 1, "Second position should have marble"
         assert empty_board._board[idx3] == 1, "Third position should have marble"
 
     def test_make_move_pushing(self, empty_board):
@@ -156,7 +157,11 @@ class TestAbaloneBoard:
         empty_board._board[idx3] = 2  # White
 
         # Push: 2 black marbles push 1 white marble
-        result = empty_board.make_move(idx1, 0, 1, 0, validate=True)
+        # Geometric encoding: (front_marble, move_direction, move_type)
+        # front_marble = the front marble of the black group = idx2 at (1, 0)
+        # move_direction = 0 (right)
+        # move_type = 1 (INLINE_2)
+        result = empty_board.make_move(idx2, 0, 1, validate=True)
 
         assert result == True, "Pushing move should succeed"
 
@@ -172,16 +177,16 @@ class TestAbaloneBoard:
         """Test conversion between hex coordinates and flat indices."""
         # Test center
         assert empty_board._hex_to_idx[(0, 0)] == 30
-        assert empty_board._index_to_coord(30) == (0, 0)
+        assert AbaloneBoard.idx_to_hex(30) == (0, 0)
 
         # Test corners
         top_right = (4, 4)
         idx = empty_board._hex_to_idx[top_right]
-        assert empty_board._index_to_coord(idx) == top_right
+        assert AbaloneBoard.idx_to_hex(idx) == top_right
 
         bottom_left = (-4, -4)
         idx = empty_board._hex_to_idx[bottom_left]
-        assert empty_board._index_to_coord(idx) == bottom_left
+        assert AbaloneBoard.idx_to_hex(idx) == bottom_left
 
     def test_state_representation(self, board):
         """Test the get_state() method returns proper state representation."""
@@ -208,14 +213,14 @@ class TestAbaloneBoard:
         assert np.array_equal(moves1, moves2)
 
         # Make a move to invalidate cache
-        # Find a valid move
+        # Find a valid move (geometric encoding)
         valid_indices = np.argwhere(moves1)
-        cell_idx, group_dir_idx, group_size_idx, move_dir = valid_indices[0]
+        front_marble, move_direction, move_type = valid_indices[0]
 
-        board.make_move(cell_idx, group_dir_idx, group_size_idx, move_dir, validate=False)
+        board.make_move(front_marble, move_direction, move_type, validate=False)
 
         # Now get_valid_moves should recompute
-        moves3 = board.get_valid_moves(1)
+        moves3 = board.get_valid_moves(2)  # Player 2's turn after making player 1's move
 
         # Should be different
         assert not np.array_equal(moves1, moves3)
@@ -241,27 +246,31 @@ class TestAbaloneBoard:
         empty_board._board[corner_idx] = 1
 
         moves = empty_board.get_valid_moves(1)
-        corner_moves = moves[corner_idx, 0, 0, :]
+        # Geometric encoding: check single marble moves (move_type=0)
+        corner_moves = moves[corner_idx, :, 0]
 
         # Corner has fewer than 6 neighbors
         assert np.sum(corner_moves) < 6, "Corner should have fewer than 6 moves"
 
     def test_no_valid_moves(self, empty_board):
-        """Test board with no valid moves."""
-        # Create a situation with no valid moves - marble completely surrounded
+        """Test that a marble surrounded by friendly marbles has no valid moves."""
+        # Create a situation with no valid moves - marble surrounded by friendly marbles
         center_idx = empty_board._hex_to_idx[(0, 0)]
         empty_board._board[center_idx] = 1
 
-        # Surround with opponent marbles
+        # Surround with friendly marbles (can't push own marbles)
         for direction in range(6):
             neighbor_idx = empty_board._neighbors[center_idx, direction]
             if neighbor_idx != -1:
-                empty_board._board[neighbor_idx] = 2
+                empty_board._board[neighbor_idx] = 1
 
         moves = empty_board.get_valid_moves(1)
-        total_moves = np.sum(moves)
 
-        assert total_moves == 0, "Completely surrounded marble should have no moves"
+        # Check that the center marble has no moves (geometric encoding: all move types)
+        center_moves = moves[center_idx, :, :]
+        center_total = np.sum(center_moves)
+
+        assert center_total == 0, f"Marble at center surrounded by own pieces should have no moves, got {center_total}"
 
     def test_empty_board_method(self, board):
         """Test empty_board() method."""

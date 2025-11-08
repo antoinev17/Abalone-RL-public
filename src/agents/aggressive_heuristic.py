@@ -1,3 +1,4 @@
+from environment.board import AbaloneBoard
 import random
 import numpy as np
 from typing import List, Tuple, Dict

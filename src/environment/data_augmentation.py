@@ -9,7 +9,7 @@ Provides 12x data augmentation using the full dihedral group D6:
 import numpy as np
 import random
 from typing import Tuple, List, Optional
-from environment.symmetry_geometric import GeometricSymmetry
+from .symmetry_geometric import GeometricSymmetry
 
 
 class SymmetryAugmentation:
@@ -157,9 +157,9 @@ if __name__ == "__main__":
 
     import sys
     sys.path.insert(0, 'src')
-    from environment.board import AbaloneBoard
-    from environment.geometric_moves import _jit_get_valid_moves_geometric
-    from environment.geometric_actions import encode_geometric_action
+    from .board import AbaloneBoard
+    from .geometric_moves import _jit_get_valid_moves_geometric
+    from .geometric_actions import encode_geometric_action
 
     # Initialize
     board = AbaloneBoard()
