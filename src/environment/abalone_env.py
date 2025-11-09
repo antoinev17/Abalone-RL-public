@@ -183,59 +183,18 @@ class AbaloneEnv(gym.Env):
         # Terminal rewards
         if done:
             if self._check_win()[1] == self.current_player:  # Won
-                return 100.0
+                return 1.0
             elif self._check_win()[1] == 3 - self.current_player:  # Lost
-                return -100.0
-            else:  # Draw or invalid move - TODO: that does not work - done = True only in case of victory
-                return -10.0
+                return -1.0
         
         # Base reward - slight negative to encourage finishing games
-        reward = -0.0
-        
-        # Get states before and after the move
-        state = self.board.get_state(fast_mode=True)
-        player_marbles = state[self.current_player]
-        opponent_marbles = state[3 - self.current_player]
-        
-        # Define position weights (pre-compute these constants)
-        position_weights = {
-            (0, 0): 3.0,    # Center
-            (1, 0): 2.0, (0, 1): 2.0, (-1, 1): 2.0,  # Inner ring
-            (-1, 0): 2.0, (0, -1): 2.0, (1, -1): 2.0,
-            (2, 0): 1.0, (1, 1): 1.0, (0, 2): 1.0,   # Middle ring
-            (-1, 2): 1.0, (-2, 2): 1.0, (-2, 1): 1.0,
-            (-2, 0): 1.0, (-1, -1): 1.0, (0, -2): 1.0,
-            (1, -2): 1.0, (2, -2): 1.0, (2, -1): 1.0
-        }
-        
-        # Calculate positional score
-        positional_score = 0
-        opponent_positional_score = 0
-
-        for pos, weight in position_weights.items():
-            idx = AbaloneBoard.hex_to_idx(pos)
-            if player_marbles[idx] == 1:
-                positional_score += weight
-            if opponent_marbles[idx] == 1:
-                opponent_positional_score += weight
-        
-        # Calculate relative positional advantage
-        position_advantage = positional_score - opponent_positional_score
-        
-        # Add scaled positional reward
-        reward += 0.0 * position_advantage
+        reward = -0.0001
         
         # Existing push rewards (with adjusted weights)
         if hasattr(self, 'active_push_info') and self.active_push_info is not None:
             # Eliminated an opponent marble (still high reward)
             if self.active_push_info.get('eliminated', 0) > 0:
-                reward += 20.0 * self.active_push_info['eliminated'] #increased from 10 for more aggressive play
-            
-            # Pushing opponents (adjusted based on position)
-            if self.active_push_info.get('pushed', 0) > 0:
-                # Only reward pushes that move marbles toward the edge
-                if self.active_push_info.get('edge_progress', 0) > 0:
-                    reward += 2.0 * self.active_push_info['edge_progress']
+                reward += 0.15 * self.active_push_info['eliminated'] #increased from 10 for more aggressive play
         
         return reward
     
