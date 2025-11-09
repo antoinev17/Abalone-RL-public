@@ -21,7 +21,9 @@ var/
 *.egg-info/
 .installed.cfg
 *.egg
+abalone-rl/bin/
 abalone-rl/
+
 
 # Environments
 .env
@@ -42,3 +44,4 @@ logs/
 
 # Jupyter
 .ipynb_checkpoints
+
