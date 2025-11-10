@@ -188,7 +188,7 @@ class AbaloneEnv(gym.Env):
                 return -1.0
         
         # Base reward - slight negative to encourage finishing games
-        reward = -0.0001
+        reward = -0.0
         
         # Existing push rewards (with adjusted weights)
         if hasattr(self, 'active_push_info') and self.active_push_info is not None:
