@@ -371,15 +371,40 @@ class AlphaZeroTrainer:
 
             # Save current network for comparison
             self.saveCheckpoint(folder=self.checkpoint_folder, filename='temp.pth.tar')
-            prev_network = self.network.__class__(**self._get_network_kwargs())
-            prev_network.load_state_dict(self.network.state_dict())
-            prev_mcts = MCTS(self.game, prev_network, self.args)
+
+            # Create CPU copies of networks for arena (faster inference)
+            from src.models.shared_gnn import create_shared_gnn_networks
+
+            # Previous network on CPU
+            prev_network_cpu, _ = create_shared_gnn_networks(
+                state_dim=(9, 61),
+                action_dim=2562,
+                hidden_dim=self.args.get('hidden_dim', 256),
+                num_layers=self.args.get('num_layers', 5),
+                head_dim=self.args.get('head_dim', 32),
+                device='cpu'
+            )
+            prev_network_cpu.shared_network.load_state_dict(self.network.shared_network.state_dict())
+            prev_network_cpu.eval()
+
+            prev_mcts = MCTS(self.game, prev_network_cpu, self.args)
 
             # Train network on examples
             self.train(trainExamples)
 
-            # Create new MCTS with updated network
-            new_mcts = MCTS(self.game, self.network, self.args)
+            # New network on CPU for arena
+            new_network_cpu, _ = create_shared_gnn_networks(
+                state_dim=(9, 61),
+                action_dim=2562,
+                hidden_dim=self.args.get('hidden_dim', 256),
+                num_layers=self.args.get('num_layers', 5),
+                head_dim=self.args.get('head_dim', 32),
+                device='cpu'
+            )
+            new_network_cpu.shared_network.load_state_dict(self.network.shared_network.state_dict())
+            new_network_cpu.eval()
+
+            new_mcts = MCTS(self.game, new_network_cpu, self.args)
 
             # Evaluate new network vs previous
             print("\nEvaluating new model...")
@@ -458,28 +483,32 @@ class AlphaZeroTrainer:
                 # Convert batch to tensors
                 boards, target_pis, target_vs = zip(*batch)
 
-                # Build graph inputs
+                # Build batched graph input
                 graph_builder = AbaloneGraphBuilder()
-                batch_graphs = []
-
+                states = []
                 for board in boards:
                     state = board.get_state(fast_mode=True)
-                    node_features = graph_builder.state_to_graph_features(state)
-                    batch_graphs.append(node_features)
+                    states.append(state)
 
-                # Stack into batch
-                node_features_batch = torch.FloatTensor(np.array(batch_graphs))
+                # Use graph_builder's batch method for proper PyG batching
+                states_array = np.array(states)  # Shape: [batch_size, 9, 61]
+                node_features_batched, edge_index_batched, edge_attr_batched, batch_indices = \
+                    graph_builder.batch_state_to_graph(states_array)
 
                 # Create graph input dict
                 graph_input = {
-                    'node_features': node_features_batch,
-                    'edge_index': graph_builder.edge_index,
-                    'edge_attr': graph_builder.edge_features
+                    'node_features': node_features_batched,
+                    'edge_index': edge_index_batched,
+                    'edge_attr': edge_attr_batched,
+                    'batch': batch_indices
                 }
 
                 # Move to device
                 device = next(self.network.parameters()).device
                 graph_input['node_features'] = graph_input['node_features'].to(device)
+                graph_input['edge_index'] = graph_input['edge_index'].to(device)
+                graph_input['edge_attr'] = graph_input['edge_attr'].to(device)
+                graph_input['batch'] = graph_input['batch'].to(device)
 
                 target_pis = torch.FloatTensor(np.array(target_pis)).to(device)
                 target_vs = torch.FloatTensor(np.array(target_vs)).unsqueeze(1).to(device)
@@ -541,6 +570,8 @@ class AlphaZeroTrainer:
         draws = 0
 
         for game_idx in range(num_games):
+            print(f"  Starting arena game {game_idx + 1}/{num_games}")
+
             # Alternate who plays first
             if game_idx % 2 == 0:
                 # mcts1 plays as player 1
@@ -560,6 +591,8 @@ class AlphaZeroTrainer:
                     losses += 1
                 else:
                     draws += 1
+
+            print(f"  Arena game {game_idx + 1}/{num_games} complete: {wins}W-{losses}L-{draws}D")
 
             if (game_idx + 1) % 10 == 0:
                 print(f"  Arena game {game_idx + 1}/{num_games}: "
@@ -598,6 +631,10 @@ class AlphaZeroTrainer:
         while move_count < max_moves:
             move_count += 1
 
+            # Progress logging every 50 moves
+            if move_count % 50 == 0:
+                print(f"    Arena game move {move_count}/{max_moves}")
+
             # Get canonical board
             canonical_board = self.game.getCanonicalForm(board, current_player)
 
@@ -616,15 +653,17 @@ class AlphaZeroTrainer:
             # Check if game ended
             r = self.game.getGameEnded(board, current_player)
             if r != 0:
+                print(f"    Arena game finished at move {move_count} (winner: player {1 if r == 1 else 2})")
                 # Return result from player 1's perspective
                 return r * ((-1) ** (current_player != 1))
 
         # Max moves reached - draw
+        print(f"    Arena game timed out at {max_moves} moves")
         return 0
 
     def saveCheckpoint(self, folder, filename):
         """
-        Save model checkpoint.
+        Save model checkpoint compatible with PPO format.
 
         Args:
             folder: Directory to save checkpoint
@@ -634,31 +673,61 @@ class AlphaZeroTrainer:
         os.makedirs(folder, exist_ok=True)
 
         checkpoint = {
-            'network_state_dict': self.network.state_dict(),
+            'shared_network_state_dict': self.network.shared_network.state_dict(),
             'optimizer_state_dict': self.optimizer.state_dict(),
             'train_examples_history': self.trainExamplesHistory,
         }
 
         torch.save(checkpoint, filepath)
+        print(f"Checkpoint saved to {filepath}")
 
     def loadCheckpoint(self, folder, filename):
         """
-        Load model checkpoint.
+        Load model checkpoint (compatible with PPO format).
 
         Args:
             folder: Directory containing checkpoint
             filename: Checkpoint filename
+
+        Returns:
+            bool: True if checkpoint was loaded successfully
         """
         filepath = os.path.join(folder, filename)
 
         if not os.path.exists(filepath):
-            raise FileNotFoundError(f"No checkpoint found at {filepath}")
+            print(f"No checkpoint found at {filepath}")
+            return False
 
-        checkpoint = torch.load(filepath)
+        print(f"Loading checkpoint from {filepath}")
+        checkpoint = torch.load(filepath, map_location='cpu')
 
-        self.network.load_state_dict(checkpoint['network_state_dict'])
-        self.optimizer.load_state_dict(checkpoint['optimizer_state_dict'])
+        # Load shared network weights (compatible with PPO checkpoints)
+        if 'shared_network_state_dict' in checkpoint:
+            self.network.shared_network.load_state_dict(checkpoint['shared_network_state_dict'])
+            print("  Loaded shared_network_state_dict")
+        elif 'network_state_dict' in checkpoint:
+            # Fallback for old AlphaZero checkpoints
+            self.network.load_state_dict(checkpoint['network_state_dict'])
+            print("  Loaded network_state_dict (legacy format)")
+        else:
+            print("  ERROR: No network state dict found in checkpoint")
+            return False
+
+        # Load optimizer if available
+        if 'optimizer_state_dict' in checkpoint:
+            self.optimizer.load_state_dict(checkpoint['optimizer_state_dict'])
+            print("  Loaded optimizer state")
+
+        # Load training history if available
         self.trainExamplesHistory = checkpoint.get('train_examples_history', [])
+        if self.trainExamplesHistory:
+            print(f"  Loaded {len(self.trainExamplesHistory)} training example histories")
+
+        # Update MCTS network to match loaded weights
+        self.mcts_network.shared_network.load_state_dict(self.network.shared_network.state_dict())
+        print("  Synchronized MCTS network")
+
+        return True
 
     def _get_network_kwargs(self):
         """

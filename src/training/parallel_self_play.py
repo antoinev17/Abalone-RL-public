@@ -23,49 +23,81 @@ def self_play_worker(worker_id, model_state_dict, args, num_episodes, result_que
         result_queue: Queue to send results back
     """
     import sys
+    import traceback
     project_root = Path(__file__).resolve().parent.parent.parent
     sys.path.insert(0, str(project_root))
 
-    from src.mcts.mcts import MCTS
-    from src.mcts.abalone_game import AbaloneGame
-    from src.models.shared_gnn import create_shared_gnn_networks
-    from src.environment.board import AbaloneBoard
+    try:
+        from src.mcts.mcts import MCTS
+        from src.mcts.abalone_game import AbaloneGame
+        from src.models.shared_gnn import create_shared_gnn_networks
+        from src.environment.board import AbaloneBoard
 
-    print(f"Worker {worker_id}: Starting {num_episodes} episodes")
+        print(f"Worker {worker_id}: Starting {num_episodes} episodes (imports successful)")
+    except Exception as e:
+        print(f"Worker {worker_id}: Failed to import modules: {e}")
+        traceback.print_exc()
+        result_queue.put({
+            'worker_id': worker_id,
+            'examples': [],
+            'num_episodes': 0,
+            'error': str(e)
+        })
+        return
 
-    # Create CPU model for this worker
-    policy_net, _ = create_shared_gnn_networks(
-        state_dim=(9, 61),
-        action_dim=2562,
-        hidden_dim=args['hidden_dim'],
-        num_layers=args['num_layers'],
-        head_dim=args['head_dim'],
-        device='cpu'
-    )
+    try:
+        # Create CPU model for this worker
+        print(f"Worker {worker_id}: Creating network...")
+        policy_net, _ = create_shared_gnn_networks(
+            state_dim=(9, 61),
+            action_dim=2562,
+            hidden_dim=args['hidden_dim'],
+            num_layers=args['num_layers'],
+            head_dim=args['head_dim'],
+            device='cpu'
+        )
 
-    # Load shared weights
-    policy_net.shared_network.load_state_dict(model_state_dict)
-    policy_net.eval()
+        # Load shared weights
+        print(f"Worker {worker_id}: Loading model weights...")
+        policy_net.shared_network.load_state_dict(model_state_dict)
+        policy_net.eval()
 
-    game = AbaloneGame()
-    mcts = MCTS(game, policy_net, args)
+        print(f"Worker {worker_id}: Initializing game and MCTS...")
+        game = AbaloneGame()
+        mcts = MCTS(game, policy_net, args)
 
-    all_examples = []
+        all_examples = []
+        print(f"Worker {worker_id}: Ready to start self-play")
+    except Exception as e:
+        print(f"Worker {worker_id}: Failed during setup: {e}")
+        traceback.print_exc()
+        result_queue.put({
+            'worker_id': worker_id,
+            'examples': [],
+            'num_episodes': 0,
+            'error': f"Setup failed: {str(e)}"
+        })
+        return
 
-    for ep_idx in range(num_episodes):
-        # Execute one episode
-        trainExamples = []
-        board = game.getInitBoard()
-        current_player = 1
-        episode_step = 0
-        max_moves = args.get('maxMoves', 500)
+    try:
+        for ep_idx in range(num_episodes):
+            # Execute one episode
+            print(f"Worker {worker_id}: Starting episode {ep_idx+1}/{num_episodes}")
+            trainExamples = []
+            board = game.getInitBoard()
+            current_player = 1
+            episode_step = 0
+            max_moves = args.get('maxMoves', 500)
 
-        while episode_step < max_moves:
-            episode_step += 1
+            while episode_step < max_moves:
+                episode_step += 1
 
-            canonical_board = game.getCanonicalForm(board, current_player)
-            temp = int(episode_step < args.get('tempThreshold', 15))
-            pi = mcts.getActionProb(canonical_board, temp=temp)
+                if episode_step % 50 == 0:
+                    print(f"Worker {worker_id}: Episode {ep_idx+1}, move {episode_step}/{max_moves}")
+
+                canonical_board = game.getCanonicalForm(board, current_player)
+                temp = int(episode_step < args.get('tempThreshold', 15))
+                pi = mcts.getActionProb(canonical_board, temp=temp)
 
             trainExamples.append([canonical_board, current_player, pi, None])
 
@@ -99,20 +131,32 @@ def self_play_worker(worker_id, model_state_dict, args, num_episodes, result_que
                       f"({'Player ' + str(1 if r == 1 else 2) + ' won'}, {episode_step} moves)")
                 break
 
-        if r == 0:
-            # Timeout
-            result = [(x[0], x[2], 0) for x in trainExamples]
-            all_examples.extend(result)
-            print(f"Worker {worker_id}: Episode {ep_idx+1}/{num_episodes} timeout ({episode_step} moves)")
+            if r == 0:
+                # Timeout
+                result = [(x[0], x[2], 0) for x in trainExamples]
+                all_examples.extend(result)
+                print(f"Worker {worker_id}: Episode {ep_idx+1}/{num_episodes} timeout ({episode_step} moves)")
+
+    except Exception as e:
+        print(f"Worker {worker_id}: Error during self-play: {e}")
+        traceback.print_exc()
+        result_queue.put({
+            'worker_id': worker_id,
+            'examples': all_examples,  # Return what we have so far
+            'num_episodes': ep_idx,  # Actual episodes completed
+            'error': f"Episode {ep_idx+1} failed: {str(e)}"
+        })
+        return
 
     # Send results back
+    print(f"Worker {worker_id}: Sending {len(all_examples)} examples to queue")
     result_queue.put({
         'worker_id': worker_id,
         'examples': all_examples,
         'num_episodes': num_episodes
     })
 
-    print(f"Worker {worker_id}: Finished")
+    print(f"Worker {worker_id}: Finished successfully")
 
 
 def parallel_self_play(network, args, num_episodes, num_workers=4):
@@ -174,24 +218,59 @@ def parallel_self_play(network, args, num_episodes, num_workers=4):
     print(f"\nCollecting results...")
     all_examples = []
     completed_workers = 0
-    for _ in range(num_workers):
-        result = result_queue.get()
-        completed_workers += 1
-        all_examples.extend(result['examples'])
-        elapsed = time.time() - start_time
-        print(f"  [{completed_workers}/{num_workers}] Worker {result['worker_id']} completed "
-              f"({len(result['examples'])} examples, {elapsed:.1f}s elapsed)")
+    errors = []
 
-    # Wait for all processes to finish
+    for _ in range(num_workers):
+        try:
+            # Add timeout to detect hung workers (30 minutes per worker)
+            result = result_queue.get(timeout=1800)
+            completed_workers += 1
+            all_examples.extend(result['examples'])
+            elapsed = time.time() - start_time
+
+            if 'error' in result:
+                error_msg = result['error']
+                errors.append(f"Worker {result['worker_id']}: {error_msg}")
+                print(f"  [{completed_workers}/{num_workers}] Worker {result['worker_id']} FAILED: {error_msg}")
+            else:
+                print(f"  [{completed_workers}/{num_workers}] Worker {result['worker_id']} completed "
+                      f"({len(result['examples'])} examples, {elapsed:.1f}s elapsed)")
+        except Exception as e:
+            print(f"  ERROR: Failed to get result from worker: {e}")
+            errors.append(f"Queue timeout or error: {str(e)}")
+            # Try to terminate hung workers
+            for p in processes:
+                if p.is_alive():
+                    print(f"  Terminating hung worker (PID: {p.pid})...")
+                    p.terminate()
+            break
+
+    # Wait for all processes to finish (with timeout)
+    print("\nWaiting for all processes to finish...")
     for p in processes:
-        p.join()
+        p.join(timeout=10)
+        if p.is_alive():
+            print(f"  Force killing worker (PID: {p.pid})...")
+            p.kill()
+            p.join()
 
     total_time = time.time() - start_time
     print(f"\n{'='*60}")
-    print(f"Parallel self-play complete!")
-    print(f"  Total time: {total_time:.1f}s ({total_time/num_episodes:.1f}s per episode)")
-    print(f"  Total examples: {len(all_examples)}")
-    print(f"  Episodes/second: {num_episodes/total_time:.2f}")
+    if errors:
+        print(f"Parallel self-play completed WITH ERRORS:")
+        for error in errors:
+            print(f"  - {error}")
+    else:
+        print(f"Parallel self-play complete!")
+    print(f"  Total time: {total_time:.1f}s")
+    if len(all_examples) > 0:
+        print(f"  Total examples: {len(all_examples)}")
+        print(f"  Avg time per example: {total_time/len(all_examples):.2f}s")
+    else:
+        print(f"  WARNING: No examples collected!")
     print(f"{'='*60}\n")
+
+    if not all_examples:
+        raise RuntimeError("No training examples were collected from parallel self-play!")
 
     return all_examples

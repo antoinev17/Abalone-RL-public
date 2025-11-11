@@ -186,16 +186,16 @@ class AbaloneEnv(gym.Env):
                 return 1.0
             elif self._check_win()[1] == 3 - self.current_player:  # Lost
                 return -1.0
-        
+
         # Base reward - slight negative to encourage finishing games
         reward = -0.0
-        
+
         # Existing push rewards (with adjusted weights)
         if hasattr(self, 'active_push_info') and self.active_push_info is not None:
             # Eliminated an opponent marble (still high reward)
             if self.active_push_info.get('eliminated', 0) > 0:
                 reward += 0.15 * self.active_push_info['eliminated'] #increased from 10 for more aggressive play
-        
+
         return reward
     
     def flip_action_for_player_2(self, action_idx):

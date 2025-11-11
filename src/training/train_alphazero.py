@@ -38,6 +38,7 @@ def train_alphazero(
     batch_size=64,
     epochs=10,
     checkpoint_dir='checkpoints_alphazero',
+    load_checkpoint=None,
     use_wandb=False,
     device='cuda',
     # GNN architecture parameters
@@ -167,6 +168,18 @@ def train_alphazero(
         num_workers=num_workers
     )
 
+    # Load checkpoint if specified (e.g., from PPO training)
+    if load_checkpoint:
+        checkpoint_path = Path(load_checkpoint)
+        if checkpoint_path.is_file():
+            success = trainer.loadCheckpoint(str(checkpoint_path.parent), checkpoint_path.name)
+            if success:
+                print(f"\nSuccessfully loaded checkpoint from {load_checkpoint}")
+            else:
+                print(f"\nFailed to load checkpoint from {load_checkpoint}")
+        else:
+            print(f"\nCheckpoint file not found: {load_checkpoint}")
+
     print("\nStarting training...\n")
     try:
         trainer.learn()
@@ -235,6 +248,8 @@ if __name__ == "__main__":
                        help='Number of parallel workers for self-play (default: None = sequential)')
     parser.add_argument('--checkpoint_dir', type=str, default='checkpoints_alphazero',
                        help='Directory to save checkpoints (default: checkpoints_alphazero)')
+    parser.add_argument('--load_checkpoint', type=str, default=None,
+                       help='Path to checkpoint file to load (PPO or AlphaZero format)')
     parser.add_argument('--wandb', action='store_true',
                        help='Enable Weights & Biases logging')
 
@@ -255,6 +270,7 @@ if __name__ == "__main__":
         batch_size=args.batch_size,
         epochs=args.epochs,
         checkpoint_dir=args.checkpoint_dir,
+        load_checkpoint=args.load_checkpoint,
         use_wandb=args.wandb,
         device=args.device,
         hidden_dim=args.hidden_dim,
