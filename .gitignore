@@ -41,6 +41,7 @@ ENV/
 wandb/
 logs/
 *.log
+*.tar
 
 # Jupyter
 .ipynb_checkpoints
