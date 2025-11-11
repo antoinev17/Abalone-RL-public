@@ -127,7 +127,7 @@ class AbaloneGraphBuilder:
 
         # Pre-compute normalized coordinates for all positions (store as numpy for JIT)
         self._normalized_coords_np = np.array(self.valid_positions, dtype=np.float32) / 4.0
-        self._normalized_coords = torch.from_numpy(self._normalized_coords_np)
+        self._normalized_coords = torch.from_numpy(self._normalized_coords_np).float()
         
         # Direction encodings as one-hot vectors
         self.direction_encodings = {
@@ -259,8 +259,8 @@ class AbaloneGraphBuilder:
             self.out_of_bounds_idx
         )
 
-        # Convert to torch tensor
-        return torch.from_numpy(features_np)
+        # Convert to torch tensor (ensure float32 for MPS compatibility)
+        return torch.from_numpy(features_np).float()
     
     def batch_state_to_graph(self, states: np.ndarray) -> Tuple[torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor]:
         """
@@ -282,7 +282,7 @@ class AbaloneGraphBuilder:
             self.num_nodes,
             self.out_of_bounds_idx
         )
-        node_features = torch.from_numpy(features_np)
+        node_features = torch.from_numpy(features_np).float()
         
         # Create batched edge_index by offsetting indices for each batch item
         edge_indices = []
