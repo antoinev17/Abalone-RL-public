@@ -1,0 +1,672 @@
+"""
+AlphaZero trainer for Abalone.
+
+Implements the AlphaZero training loop:
+1. Self-play using MCTS to generate training data
+2. Neural network training on self-play data
+3. Model evaluation through arena play
+
+Based on the AlphaGo Zero / AlphaZero algorithm.
+"""
+
+import numpy as np
+import torch
+import torch.nn.functional as F
+from collections import deque
+import pickle
+import os
+import time
+
+from src.mcts.mcts import MCTS
+from src.mcts.abalone_game import AbaloneGame
+
+try:
+    import wandb
+    WANDB_AVAILABLE = True
+except ImportError:
+    WANDB_AVAILABLE = False
+    print("Warning: wandb not available. Install with 'pip install wandb' for logging.")
+
+
+class AlphaZeroTrainer:
+    """
+    AlphaZero trainer implementing self-play and neural network training.
+
+    Training loop:
+    1. Execute self-play episodes using MCTS
+    2. Collect (state, policy, value) training examples
+    3. Train neural network on examples
+    4. Evaluate new model against previous best
+    5. Keep better model and repeat
+    """
+
+    def __init__(self, network, args, use_wandb=False, num_workers=None):
+        """
+        Initialize AlphaZero trainer.
+
+        Args:
+            network: Neural network (GNN) for policy and value prediction
+            args: Training configuration dictionary with:
+                - numIters: Number of training iterations
+                - numEps: Number of self-play episodes per iteration
+                - tempThreshold: Episode step to switch from temp=1 to temp=0
+                - updateThreshold: Win rate threshold to accept new model
+                - maxlenOfQueue: Maximum number of examples to keep
+                - numMCTSSims: Number of MCTS simulations per move
+                - arenaCompare: Number of games for model comparison
+                - cpuct: PUCT exploration constant
+                - checkpoint: Directory for saving checkpoints
+                - load_model: Whether to load existing checkpoint
+                - load_folder_file: Tuple (folder, file) for loading
+                - numItersForTrainExamplesHistory: Iterations of examples to keep
+                - lr: Learning rate
+                - batch_size: Training batch size
+                - epochs: Training epochs per iteration
+            use_wandb: Whether to use Weights & Biases logging
+            num_workers: Number of parallel workers for self-play (None = sequential)
+        """
+        self.network = network
+        self.game = AbaloneGame()
+        self.args = args
+        self.use_wandb = use_wandb and WANDB_AVAILABLE
+        self.num_workers = num_workers
+
+        # Initialize wandb if requested
+        if self.use_wandb:
+            wandb.init(
+                project="abalone-alphazero",
+                config=args,
+                name=f"alphazero_{time.strftime('%Y%m%d_%H%M%S')}"
+            )
+            wandb.watch(self.network, log='all', log_freq=100)
+
+        # Create CPU copy for MCTS (inference is faster on CPU)
+        training_device = next(network.parameters()).device
+        if num_workers and num_workers > 1:
+            print(f"Training device: {training_device}, MCTS device: CPU ({num_workers} parallel workers)")
+        else:
+            print(f"Training device: {training_device}, MCTS device: CPU")
+
+        from src.models.shared_gnn import create_shared_gnn_networks
+        self.mcts_network, _ = create_shared_gnn_networks(
+            state_dim=(9, 61),
+            action_dim=2562,
+            hidden_dim=args.get('hidden_dim', 256),
+            num_layers=args.get('num_layers', 5),
+            head_dim=args.get('head_dim', 32),
+            device='cpu'
+        )
+        # Copy weights
+        self.mcts_network.shared_network.load_state_dict(network.shared_network.state_dict())
+
+        # MCTS with CPU network (for sequential execution)
+        self.mcts = MCTS(self.game, self.mcts_network, args)
+
+        # Training history
+        self.trainExamplesHistory = []  # List of example buffers
+
+        # Checkpoint management
+        self.checkpoint_folder = args.get('checkpoint', './checkpoints')
+        os.makedirs(self.checkpoint_folder, exist_ok=True)
+
+        # Optimizer
+        self.optimizer = torch.optim.Adam(
+            self.network.parameters(),
+            lr=args.get('lr', 0.001)
+        )
+
+        # Statistics tracking
+        self.total_episodes = 0
+        self.total_steps = 0
+
+    def _flip_action(self, action_idx):
+        """
+        Flip action from canonical (player 2 as player 1) space to real board space.
+
+        When board is flipped for player 2:
+        - Position (x, y) becomes (-x, -y)
+        - Direction d becomes (d + 3) % 6 (opposite direction)
+        - Move type stays the same
+
+        Args:
+            action_idx: Action in canonical space
+
+        Returns:
+            Action in real board space
+        """
+        from src.environment.board import AbaloneBoard
+
+        # Decode action
+        front_marble = action_idx // 42
+        remainder = action_idx % 42
+        move_direction = remainder // 7
+        move_type = remainder % 7
+
+        # Flip front marble position (180° rotation)
+        hex_pos = AbaloneBoard.idx_to_hex(front_marble)
+        flipped_hex = (-hex_pos[0], -hex_pos[1])
+        flipped_front_marble = AbaloneBoard.hex_to_idx(flipped_hex)
+
+        # Flip direction (opposite direction)
+        flipped_direction = (move_direction + 3) % 6
+
+        # Move type stays the same
+        flipped_move_type = move_type
+
+        # Encode flipped action
+        return flipped_front_marble * 42 + flipped_direction * 7 + flipped_move_type
+
+    def executeEpisode(self):
+        """
+        Execute one episode of self-play using MCTS.
+
+        At each step:
+        1. Run MCTS simulations from current state
+        2. Get action probabilities from visit counts
+        3. Sample action (with temperature)
+        4. Record (canonical_state, mcts_policy, player) for training
+        5. Execute action and continue
+
+        Returns:
+            list: Training examples as [(state, pi, v), ...]
+                - state: Canonical board state (from current player perspective)
+                - pi: MCTS policy (visit count distribution)
+                - v: Game outcome from this state's player perspective
+        """
+        trainExamples = []
+        board = self.game.getInitBoard()
+        current_player = 1
+        episode_step = 0
+        max_moves = self.args.get('maxMoves', 500)  # Prevent infinite games
+
+        print(f"Starting episode {self.total_episodes + 1}...")
+
+        while episode_step < max_moves:
+            episode_step += 1
+
+            # Progress indicator every 10 moves
+            if episode_step % 10 == 0:
+                black_count = np.count_nonzero(board._board == 1)
+                white_count = np.count_nonzero(board._board == 2)
+                print(f"  Move {episode_step}: Player {current_player}'s turn (B:{black_count} W:{white_count})")
+
+            # Get canonical form (always from current player's perspective)
+            canonical_board = self.game.getCanonicalForm(board, current_player)
+
+            # Temperature: use exploration early, deterministic later
+            temp = int(episode_step < self.args.get('tempThreshold', 15))
+
+            # Run MCTS to get action probabilities
+            pi = self.mcts.getActionProb(canonical_board, temp=temp)
+
+            # Store state and policy (we don't know outcome yet)
+            # Symmetries will be applied later
+            trainExamples.append([canonical_board, current_player, pi, None])
+
+            # Sample action from policy (action is in canonical space)
+            action = np.random.choice(len(pi), p=pi)
+
+            # If player 2, we need to flip the action back to original board space
+            if current_player == 2:
+                # Flip action from canonical space to real board space
+                action = self._flip_action(action)
+
+            # Execute action
+            board, current_player = self.game.getNextState(board, current_player, action)
+
+            # Check if game ended
+            r = self.game.getGameEnded(board, current_player)
+
+            if r != 0:
+                # Game over - assign values to all examples
+                # Value is from the perspective of the player who made that move
+                result = [
+                    (
+                        x[0],  # canonical board state
+                        x[2],  # MCTS policy
+                        r * ((-1) ** (x[1] != current_player))  # outcome from x[1]'s perspective
+                    )
+                    for x in trainExamples
+                ]
+
+                # Track statistics
+                self.total_episodes += 1
+                self.total_steps += episode_step
+
+                # Log episode completion
+                winner = 1 if r == 1 else 2
+                print(f"\nEpisode {self.total_episodes} complete:")
+                print(f"  Winner: Player {winner}")
+                print(f"  Length: {episode_step} moves")
+                print(f"  Final board state:")
+                print(board)
+                print(f"  Black marbles: {np.count_nonzero(board._board == 1)}")
+                print(f"  White marbles: {np.count_nonzero(board._board == 2)}")
+                print()
+
+                # Log episode metrics
+                if self.use_wandb:
+                    wandb.log({
+                        "selfplay/episode_length": episode_step,
+                        "selfplay/winner": winner,
+                        "selfplay/total_episodes": self.total_episodes,
+                        "selfplay/avg_episode_length": self.total_steps / self.total_episodes,
+                    })
+
+                return result
+
+        # Max moves reached - treat as draw (value = 0 for all examples)
+        result = [
+            (
+                x[0],  # canonical board state
+                x[2],  # MCTS policy
+                0      # draw - no winner
+            )
+            for x in trainExamples
+        ]
+
+        # Track statistics
+        self.total_episodes += 1
+        self.total_steps += episode_step
+
+        # Log timeout
+        print(f"\nEpisode {self.total_episodes} timed out (max moves reached):")
+        print(f"  Length: {episode_step} moves")
+        print(f"  Final board state:")
+        print(board)
+        print(f"  Black marbles: {np.count_nonzero(board._board == 1)}")
+        print(f"  White marbles: {np.count_nonzero(board._board == 2)}")
+        print()
+
+        if self.use_wandb:
+            wandb.log({
+                "selfplay/episode_length": episode_step,
+                "selfplay/winner": 0,  # Draw
+                "selfplay/timeout": 1,
+                "selfplay/total_episodes": self.total_episodes,
+                "selfplay/avg_episode_length": self.total_steps / self.total_episodes,
+            })
+
+        return result
+
+    def learn(self):
+        """
+        Main AlphaZero training loop.
+
+        For each iteration:
+        1. Execute self-play episodes to generate training data
+        2. Add data to training history (with data augmentation via symmetries)
+        3. Train neural network on accumulated examples
+        4. Evaluate new network against previous best in arena
+        5. Accept new network if it wins enough games
+        6. Save checkpoint
+        """
+        for iteration in range(1, self.args.get('numIters', 100) + 1):
+            print(f"\n{'='*60}")
+            print(f"Iteration {iteration}/{self.args.get('numIters', 100)}")
+            print(f"{'='*60}")
+
+            # Self-play to generate training data
+            print(f"Executing {self.args.get('numEps', 100)} episodes of self-play...")
+            iterationTrainExamples = deque([], maxlen=self.args.get('maxlenOfQueue', 200000))
+
+            # Use parallel or sequential self-play
+            if self.num_workers and self.num_workers > 1:
+                # Parallel self-play
+                from src.training.parallel_self_play import parallel_self_play
+
+                # Sync weights to CPU network before parallel execution
+                self.mcts_network.shared_network.load_state_dict(
+                    self.network.shared_network.state_dict()
+                )
+
+                episode_examples_all = parallel_self_play(
+                    self.mcts_network,
+                    self.args,
+                    self.args.get('numEps', 100),
+                    self.num_workers
+                )
+
+                # Data augmentation with symmetries
+                for board, pi, v in episode_examples_all:
+                    for sym_board, sym_pi in self.game.getSymmetries(board, pi):
+                        iterationTrainExamples.append((sym_board, sym_pi, v))
+
+                print(f"  Parallel self-play complete ({len(iterationTrainExamples)} examples collected)")
+
+            else:
+                # Sequential self-play
+                for eps in range(self.args.get('numEps', 100)):
+                    # Reset MCTS tree for new episode
+                    self.mcts = MCTS(self.game, self.mcts_network, self.args)
+
+                    # Execute self-play episode
+                    episode_examples = self.executeEpisode()
+
+                    # Data augmentation with symmetries (12x data multiplication)
+                    # 6 rotations + 6 reflections for hexagonal board
+                    for board, pi, v in episode_examples:
+                        for sym_board, sym_pi in self.game.getSymmetries(board, pi):
+                            iterationTrainExamples.append((sym_board, sym_pi, v))
+
+                    if (eps + 1) % 10 == 0:
+                        print(f"  Episode {eps + 1}/{self.args.get('numEps', 100)} complete "
+                              f"({len(iterationTrainExamples)} examples collected)")
+
+            # Add to training history
+            self.trainExamplesHistory.append(iterationTrainExamples)
+
+            # Keep only recent history
+            if len(self.trainExamplesHistory) > self.args.get('numItersForTrainExamplesHistory', 20):
+                print(f"Removing oldest training examples (keeping last "
+                      f"{self.args.get('numItersForTrainExamplesHistory', 20)} iterations)")
+                self.trainExamplesHistory.pop(0)
+
+            # Flatten all examples from history
+            trainExamples = []
+            for e in self.trainExamplesHistory:
+                trainExamples.extend(e)
+
+            print(f"\nTraining on {len(trainExamples)} examples...")
+
+            # Save current network for comparison
+            self.saveCheckpoint(folder=self.checkpoint_folder, filename='temp.pth.tar')
+            prev_network = self.network.__class__(**self._get_network_kwargs())
+            prev_network.load_state_dict(self.network.state_dict())
+            prev_mcts = MCTS(self.game, prev_network, self.args)
+
+            # Train network on examples
+            self.train(trainExamples)
+
+            # Create new MCTS with updated network
+            new_mcts = MCTS(self.game, self.network, self.args)
+
+            # Evaluate new network vs previous
+            print("\nEvaluating new model...")
+            arena_wins, arena_losses, arena_draws = self.arena(
+                prev_mcts, new_mcts, self.args.get('arenaCompare', 40)
+            )
+
+            print(f"Arena results: {arena_wins} wins, {arena_losses} losses, {arena_draws} draws")
+
+            # Accept new model if it's better
+            accept_threshold = self.args.get('updateThreshold', 0.6)
+            if arena_wins + arena_losses == 0:
+                print("No decisive games - keeping new model")
+                accept_new = True
+            else:
+                win_rate = arena_wins / (arena_wins + arena_losses)
+                print(f"Win rate: {win_rate:.2%}")
+                accept_new = win_rate >= accept_threshold
+
+            if accept_new:
+                print("Accepting new model")
+                self.saveCheckpoint(folder=self.checkpoint_folder, filename=f'checkpoint_{iteration}.pth.tar')
+                self.saveCheckpoint(folder=self.checkpoint_folder, filename='best.pth.tar')
+            else:
+                print("Rejecting new model - reverting to previous")
+                self.network.load_state_dict(prev_network.state_dict())
+                self.mcts = prev_mcts
+
+            # Log iteration summary
+            if self.use_wandb:
+                total_decisive = arena_wins + arena_losses
+                final_win_rate = arena_wins / total_decisive if total_decisive > 0 else 0.5
+                wandb.log({
+                    "iteration/number": iteration,
+                    "iteration/training_examples": len(trainExamples),
+                    "iteration/examples_this_iter": len(iterationTrainExamples),
+                    "iteration/arena_wins": arena_wins,
+                    "iteration/arena_losses": arena_losses,
+                    "iteration/arena_draws": arena_draws,
+                    "iteration/arena_win_rate": final_win_rate,
+                    "iteration/model_accepted": 1 if accept_new else 0,
+                })
+
+    def train(self, examples):
+        """
+        Train neural network on examples.
+
+        Args:
+            examples: List of (board, pi, v) tuples
+                - board: AbaloneBoard instance
+                - pi: Target policy (MCTS visit counts)
+                - v: Target value (game outcome)
+        """
+        from src.models.graph_builder import AbaloneGraphBuilder
+
+        self.network.train()
+
+        batch_size = self.args.get('batch_size', 64)
+        epochs = self.args.get('epochs', 10)
+
+        for epoch in range(epochs):
+            print(f"  Epoch {epoch + 1}/{epochs}")
+
+            # Shuffle examples
+            np.random.shuffle(examples)
+
+            # Mini-batch training
+            total_loss = 0
+            total_pi_loss = 0
+            total_v_loss = 0
+            num_batches = 0
+
+            for batch_idx in range(0, len(examples), batch_size):
+                batch = examples[batch_idx:batch_idx + batch_size]
+
+                # Convert batch to tensors
+                boards, target_pis, target_vs = zip(*batch)
+
+                # Build graph inputs
+                graph_builder = AbaloneGraphBuilder()
+                batch_graphs = []
+
+                for board in boards:
+                    state = board.get_state(fast_mode=True)
+                    node_features = graph_builder.state_to_graph_features(state)
+                    batch_graphs.append(node_features)
+
+                # Stack into batch
+                node_features_batch = torch.FloatTensor(np.array(batch_graphs))
+
+                # Create graph input dict
+                graph_input = {
+                    'node_features': node_features_batch,
+                    'edge_index': graph_builder.edge_index,
+                    'edge_attr': graph_builder.edge_features
+                }
+
+                # Move to device
+                device = next(self.network.parameters()).device
+                graph_input['node_features'] = graph_input['node_features'].to(device)
+
+                target_pis = torch.FloatTensor(np.array(target_pis)).to(device)
+                target_vs = torch.FloatTensor(np.array(target_vs)).unsqueeze(1).to(device)
+
+                # Forward pass
+                out_pi, out_v = self.network(graph_input, return_value=True)
+
+                # Compute losses
+                pi_loss = F.cross_entropy(out_pi, target_pis)
+                v_loss = F.mse_loss(out_v, target_vs)
+                total_loss_batch = pi_loss + v_loss
+
+                # Backward pass
+                self.optimizer.zero_grad()
+                total_loss_batch.backward()
+                self.optimizer.step()
+
+                # Accumulate stats
+                total_loss += total_loss_batch.item()
+                total_pi_loss += pi_loss.item()
+                total_v_loss += v_loss.item()
+                num_batches += 1
+
+            # Print and log epoch stats
+            if num_batches > 0:
+                avg_loss = total_loss / num_batches
+                avg_pi_loss = total_pi_loss / num_batches
+                avg_v_loss = total_v_loss / num_batches
+                print(f"    Loss: {avg_loss:.4f} (Policy: {avg_pi_loss:.4f}, Value: {avg_v_loss:.4f})")
+
+                # Log training metrics
+                if self.use_wandb:
+                    wandb.log({
+                        "train/total_loss": avg_loss,
+                        "train/policy_loss": avg_pi_loss,
+                        "train/value_loss": avg_v_loss,
+                        "train/epoch": epoch + 1,
+                    })
+
+        # Sync weights from GPU to CPU network
+        self.mcts_network.shared_network.load_state_dict(
+            self.network.shared_network.state_dict()
+        )
+
+    def arena(self, mcts1, mcts2, num_games):
+        """
+        Pit two MCTS instances against each other.
+
+        Args:
+            mcts1: First MCTS instance (plays as player 1 in half the games)
+            mcts2: Second MCTS instance (plays as player 1 in other half)
+            num_games: Total number of games to play
+
+        Returns:
+            tuple: (wins, losses, draws) from mcts1's perspective
+        """
+        wins = 0
+        losses = 0
+        draws = 0
+
+        for game_idx in range(num_games):
+            # Alternate who plays first
+            if game_idx % 2 == 0:
+                # mcts1 plays as player 1
+                winner = self._playGame(mcts1, mcts2)
+                if winner == 1:
+                    wins += 1
+                elif winner == -1:
+                    losses += 1
+                else:
+                    draws += 1
+            else:
+                # mcts2 plays as player 1
+                winner = self._playGame(mcts2, mcts1)
+                if winner == -1:
+                    wins += 1
+                elif winner == 1:
+                    losses += 1
+                else:
+                    draws += 1
+
+            if (game_idx + 1) % 10 == 0:
+                print(f"  Arena game {game_idx + 1}/{num_games}: "
+                      f"{wins}W-{losses}L-{draws}D")
+
+                # Log arena progress
+                if self.use_wandb:
+                    total_decisive = wins + losses
+                    win_rate = wins / total_decisive if total_decisive > 0 else 0.5
+                    wandb.log({
+                        "arena/games_played": game_idx + 1,
+                        "arena/wins": wins,
+                        "arena/losses": losses,
+                        "arena/draws": draws,
+                        "arena/win_rate": win_rate,
+                    })
+
+        return wins, losses, draws
+
+    def _playGame(self, mcts1, mcts2):
+        """
+        Play one game between two MCTS instances.
+
+        Args:
+            mcts1: MCTS for player 1
+            mcts2: MCTS for player 2
+
+        Returns:
+            int: Game result from player 1's perspective (1=win, -1=loss, 0=draw)
+        """
+        board = self.game.getInitBoard()
+        current_player = 1
+        move_count = 0
+        max_moves = 500  # Prevent infinite games
+
+        while move_count < max_moves:
+            move_count += 1
+
+            # Get canonical board
+            canonical_board = self.game.getCanonicalForm(board, current_player)
+
+            # Select MCTS based on current player
+            if current_player == 1:
+                pi = mcts1.getActionProb(canonical_board, temp=0)
+            else:
+                pi = mcts2.getActionProb(canonical_board, temp=0)
+
+            # Select best action (deterministic)
+            action = np.argmax(pi)
+
+            # Execute action
+            board, current_player = self.game.getNextState(board, current_player, action)
+
+            # Check if game ended
+            r = self.game.getGameEnded(board, current_player)
+            if r != 0:
+                # Return result from player 1's perspective
+                return r * ((-1) ** (current_player != 1))
+
+        # Max moves reached - draw
+        return 0
+
+    def saveCheckpoint(self, folder, filename):
+        """
+        Save model checkpoint.
+
+        Args:
+            folder: Directory to save checkpoint
+            filename: Checkpoint filename
+        """
+        filepath = os.path.join(folder, filename)
+        os.makedirs(folder, exist_ok=True)
+
+        checkpoint = {
+            'network_state_dict': self.network.state_dict(),
+            'optimizer_state_dict': self.optimizer.state_dict(),
+            'train_examples_history': self.trainExamplesHistory,
+        }
+
+        torch.save(checkpoint, filepath)
+
+    def loadCheckpoint(self, folder, filename):
+        """
+        Load model checkpoint.
+
+        Args:
+            folder: Directory containing checkpoint
+            filename: Checkpoint filename
+        """
+        filepath = os.path.join(folder, filename)
+
+        if not os.path.exists(filepath):
+            raise FileNotFoundError(f"No checkpoint found at {filepath}")
+
+        checkpoint = torch.load(filepath)
+
+        self.network.load_state_dict(checkpoint['network_state_dict'])
+        self.optimizer.load_state_dict(checkpoint['optimizer_state_dict'])
+        self.trainExamplesHistory = checkpoint.get('train_examples_history', [])
+
+    def _get_network_kwargs(self):
+        """
+        Extract network initialization arguments for creating copies.
+
+        Returns:
+            dict: Network initialization arguments
+        """
+        # This needs to be customized based on your GNN architecture
+        # For now, return empty dict - should be overridden or network should support copy()
+        return {}
