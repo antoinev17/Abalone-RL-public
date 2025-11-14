@@ -22,8 +22,9 @@ class AbaloneEnv(gym.Env):
             shape=(9, 61),  # 3 channels, 61 valid positions
             dtype=np.int8
         )
-        
-        self.current_player = 1  # 1 for black, 2 for white
+
+        # Starting player (will be randomized in reset())
+        self.current_player = 1
         
         # Track push information for reward calculation
         # Records what the active player does to opponent marbles
@@ -48,15 +49,17 @@ class AbaloneEnv(gym.Env):
     def reset(self, seed=None, fast_mode=True):
         super().reset(seed=seed)
         self.board.initialize_board()
-        self.current_player = 1
-        
+
+        # Randomize starting player (1 for black, 2 for white)
+        self.current_player = self.np_random.integers(1, 3)
+
         # Reset push tracking info
         self.active_push_info = {
             'eliminated': 0,
             'pushed': 0,
             'edge_progress': 0
         }
-        
+
         return self._get_observation(fast_mode=True), {}
     
     def step(self, action, fast_mode=True):
