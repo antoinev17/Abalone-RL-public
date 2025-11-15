@@ -221,21 +221,31 @@ def _make_move_geometric_jit(board, player, front_marble, move_direction,
 
 
 class AbaloneBoard:
-    """High-performance Abalone game board using flat indexing."""
+    """High-performance Abalone game board using flat indexing.
 
-    # Class-level pre-computed data (shared across all instances)
-    _initialized = False
-    _idx_to_hex = None  # For visualization only
-    _hex_to_idx = None  # For initialization only
-    _neighbors = None  # [61, 6] neighbor indices (-1 for invalid)
-    _group_composition = None  # [61, 3, 3, 61] - which cells form each group
-    _group_directions = None  # [0, 2, 4] - three unique group orientations
+    Supports different board sizes based on radius:
+    - radius 2: 5×5 board with 19 positions
+    - radius 3: 7×7 board with 37 positions
+    - radius 4: 9×9 board with 61 positions (standard)
+    """
+
+    # Class-level cache for pre-computed data (keyed by radius)
+    _static_cache = {}  # radius -> {idx_to_hex, hex_to_idx, neighbors, group_composition}
+    _group_directions = [0, 2, 4]  # Three unique group orientations (shared across all sizes)
 
     @classmethod
-    def _initialize_static_data(cls):
-        """Pre-compute all static board data (called once)."""
-        if cls._initialized:
-            return
+    def _initialize_static_data(cls, radius: int):
+        """Pre-compute all static board data for a given radius.
+
+        Args:
+            radius: Board radius (2, 3, or 4)
+
+        Returns:
+            dict with keys: idx_to_hex, hex_to_idx, neighbors, group_composition, num_positions
+        """
+        # Check cache first
+        if radius in cls._static_cache:
+            return cls._static_cache[radius]
 
         # Hexagonal directions: right, top-right, top-left, left, bottom-left, bottom-right
         hex_directions = [
@@ -248,86 +258,130 @@ class AbaloneBoard:
         ]
 
         # Build coordinate mappings
-        cls._idx_to_hex = []
-        cls._hex_to_idx = {}
+        idx_to_hex = []
+        hex_to_idx = {}
 
         idx = 0
-        for y in range(4, -5, -1):  # Top to bottom
-            for x in range(-4, 5): # Left to right
+        for y in range(radius, -radius - 1, -1):  # Top to bottom
+            for x in range(-radius, radius + 1):  # Left to right
                 pos = (x, y)
-                if cls._is_valid_hex_position(pos):
-                    cls._idx_to_hex.append(pos)
-                    cls._hex_to_idx[pos] = idx
+                if cls._is_valid_hex_position(pos, radius):
+                    idx_to_hex.append(pos)
+                    hex_to_idx[pos] = idx
                     idx += 1
 
-        assert len(cls._idx_to_hex) == 61, "Should have exactly 61 positions"
+        num_positions = len(idx_to_hex)
 
-        # Pre-compute neighbors [61, 6]
-        cls._neighbors = np.full((61, 6), -1, dtype=np.int8)
+        # Expected positions for each radius
+        expected_positions = {2: 19, 3: 37, 4: 61}
+        assert num_positions == expected_positions[radius], \
+            f"Radius {radius} should have {expected_positions[radius]} positions, got {num_positions}"
 
-        for idx in range(61):
-            x, y = cls._idx_to_hex[idx]
+        # Pre-compute neighbors [num_positions, 6]
+        neighbors = np.full((num_positions, 6), -1, dtype=np.int8)
+
+        for idx in range(num_positions):
+            x, y = idx_to_hex[idx]
             for dir_idx, (dx, dy) in enumerate(hex_directions):
                 neighbor_hex = (x + dx, y + dy)
-                if neighbor_hex in cls._hex_to_idx:
-                    cls._neighbors[idx, dir_idx] = cls._hex_to_idx[neighbor_hex]
-
-        # Group directions: use only 3 directions for pre-computation
-        # This allows finding groups starting from the top-left marble
-        cls._group_directions = [0, 2, 4]  # For reference: right, top-left, bottom-left
+                if neighbor_hex in hex_to_idx:
+                    neighbors[idx, dir_idx] = hex_to_idx[neighbor_hex]
 
         # Pre-compute group compositions and move targets
-        cls._build_action_masks()
+        group_composition = cls._build_action_masks_for_radius(num_positions, neighbors)
 
-        cls._initialized = True
+        # Cache the results
+        data = {
+            'idx_to_hex': idx_to_hex,
+            'hex_to_idx': hex_to_idx,
+            'neighbors': neighbors,
+            'group_composition': group_composition,
+            'num_positions': num_positions
+        }
+        cls._static_cache[radius] = data
+
+        return data
 
     @staticmethod
-    def _is_valid_hex_position(pos: Tuple[int, int]) -> bool:
-        """Check if hexagonal position is valid."""
+    def _is_valid_hex_position(pos: Tuple[int, int], radius: int = 4) -> bool:
+        """Check if hexagonal position is valid for given radius.
+
+        Args:
+            pos: (x, y) position in axial coordinates
+            radius: Board radius (2, 3, or 4)
+        """
         x, y = pos
         steps = max(abs(x), abs(y)) if x * y >= 0 else abs(x) + abs(y)
-        return steps <= 4
+        return steps <= radius
 
     @classmethod
-    def _build_action_masks(cls):
-        """Build pre-computed group compositions."""
-        cls._group_composition = np.zeros((61, 3, 3, 61), dtype=bool)
+    def _build_action_masks_for_radius(cls, num_positions: int, neighbors: np.ndarray):
+        """Build pre-computed group compositions for a given board size.
 
-        for cell_idx in range(61):
+        Args:
+            num_positions: Number of positions on the board
+            neighbors: Neighbor array [num_positions, 6]
+
+        Returns:
+            Group composition array [num_positions, 3, 3, num_positions]
+        """
+        group_composition = np.zeros((num_positions, 3, 3, num_positions), dtype=bool)
+
+        for cell_idx in range(num_positions):
             # Size 1 (single marble) - group direction doesn't matter
-            cls._group_composition[cell_idx, 0, 0, cell_idx] = True
+            group_composition[cell_idx, 0, 0, cell_idx] = True
 
             # Sizes 2 and 3 for each group direction
             for group_dir_idx, direction in enumerate(cls._group_directions):
                 # Size 2: cell + one neighbor in group direction
-                cell2_idx = cls._neighbors[cell_idx, direction]
+                cell2_idx = neighbors[cell_idx, direction]
                 if cell2_idx != -1:
-                    cls._group_composition[cell_idx, group_dir_idx, 1, cell_idx] = True
-                    cls._group_composition[cell_idx, group_dir_idx, 1, cell2_idx] = True
+                    group_composition[cell_idx, group_dir_idx, 1, cell_idx] = True
+                    group_composition[cell_idx, group_dir_idx, 1, cell2_idx] = True
 
                     # Size 3: cell + two neighbors in group direction
-                    cell3_idx = cls._neighbors[cell2_idx, direction]
+                    cell3_idx = neighbors[cell2_idx, direction]
                     if cell3_idx != -1:
-                        cls._group_composition[cell_idx, group_dir_idx, 2, cell_idx] = True
-                        cls._group_composition[cell_idx, group_dir_idx, 2, cell2_idx] = True
-                        cls._group_composition[cell_idx, group_dir_idx, 2, cell3_idx] = True
+                        group_composition[cell_idx, group_dir_idx, 2, cell_idx] = True
+                        group_composition[cell_idx, group_dir_idx, 2, cell2_idx] = True
+                        group_composition[cell_idx, group_dir_idx, 2, cell3_idx] = True
+
+        return group_composition
 
     def __init__(self, size: int = 9):
-        """Initialize the board."""
-        if size != 9:
-            raise ValueError("Only size 9 is supported")
+        """Initialize the board.
 
-        # Initialize static data if needed
-        self.__class__._initialize_static_data()
+        Args:
+            size: Board size (5, 7, or 9)
+                  5 -> radius 2 (19 positions)
+                  7 -> radius 3 (37 positions)
+                  9 -> radius 4 (61 positions, standard Abalone)
+        """
+        # Map size to radius
+        size_to_radius = {5: 2, 7: 3, 9: 4}
+        if size not in size_to_radius:
+            raise ValueError(f"Size must be 5, 7, or 9, got {size}")
 
-        # Board state: flat array of 61 positions (0=empty, 1=black, 2=white)
-        self._board = np.zeros(61, dtype=np.int8)
+        self.size = size
+        self.radius = size_to_radius[size]
+
+        # Initialize static data for this radius
+        static_data = self.__class__._initialize_static_data(self.radius)
+
+        # Store instance-specific data
+        self._idx_to_hex = static_data['idx_to_hex']
+        self._hex_to_idx = static_data['hex_to_idx']
+        self._neighbors = static_data['neighbors']
+        self._group_composition = static_data['group_composition']
+        self.num_positions = static_data['num_positions']
+
+        # Board state: flat array of positions (0=empty, 1=black, 2=white)
+        self._board = np.zeros(self.num_positions, dtype=np.int8)
 
         # Cache for valid moves per player (cleared on board changes)
         self._move_cache = {}
 
         # For backward compatibility
-        self.size = size
         self.directions = [
             (1, 0),    # right
             (-1, 0),   # left
@@ -338,28 +392,69 @@ class AbaloneBoard:
         ]
 
     def initialize_board(self) -> None:
-        """Set up the initial board state with marbles."""
+        """Set up the initial board state with marbles for different board sizes.
+
+        Symmetric starting configuration:
+        - Black marbles at bottom (player 1)
+        - White marbles at top (player 2)
+        - Radius 2 (5×5): 7 marbles per player
+        - Radius 3 (7×7): 11 marbles per player
+        - Radius 4 (9×9): 14 marbles per player (standard Abalone)
+        """
         self._board.fill(0)
 
-        # Black marbles (1) - use hex coordinates then convert
-        black_hex = [
-            (-4, -4), (-3, -4), (-2, -4), (-1, -4), (0, -4),
-            (-4, -3), (-3, -3), (-2, -3), (-1, -3), (0, -3), (1, -3),
-            (-2, -2), (-1, -2), (0, -2)
-        ]
+        # Define starting positions based on radius
+        if self.radius == 2:
+            # Radius 2: 5×5 board, 19 positions
+            # Each player gets 7 marbles (symmetric)
+            black_hex = [
+                (-2, -2), (-1, -2), (0, -2),
+                (-2, -1), (-1, -1), (0, -1), (1, -1)
+            ]
+            white_hex = [
+                (0, 2), (1, 2), (2, 2),
+                (-1, 1), (0, 1), (1, 1), (2, 1)
+            ]
 
-        # White marbles (2)
-        white_hex = [
-            (0, 4), (1, 4), (2, 4), (3, 4), (4, 4),
-            (-1, 3), (0, 3), (1, 3), (2, 3), (3, 3), (4, 3),
-            (0, 2), (1, 2), (2, 2)
-        ]
+        elif self.radius == 3:
+            # Radius 3: 7×7 board, 37 positions
+            # Each player gets 11 marbles (symmetric)
+            black_hex = [
+                (-3, -3), (-2, -3), (-1, -3), (0, -3),
+                (-3, -2), (-2, -2), (-1, -2), (0, -2), (1, -2),
+                (-2, -1), (-1, -1)
+            ]
+            white_hex = [
+                (0, 3), (1, 3), (2, 3), (3, 3),
+                (-1, 2), (0, 2), (1, 2), (2, 2), (3, 2),
+                (1, 1), (2, 1)
+            ]
 
+        elif self.radius == 4:
+            # Radius 4: 9×9 board, 61 positions (standard Abalone)
+            # Each player gets 14 marbles
+            black_hex = [
+                (-4, -4), (-3, -4), (-2, -4), (-1, -4), (0, -4),
+                (-4, -3), (-3, -3), (-2, -3), (-1, -3), (0, -3), (1, -3),
+                (-2, -2), (-1, -2), (0, -2)
+            ]
+            white_hex = [
+                (0, 4), (1, 4), (2, 4), (3, 4), (4, 4),
+                (-1, 3), (0, 3), (1, 3), (2, 3), (3, 3), (4, 3),
+                (0, 2), (1, 2), (2, 2)
+            ]
+
+        else:
+            raise ValueError(f"Unsupported radius: {self.radius}")
+
+        # Place marbles on board
         for pos in black_hex:
-            self._board[self._hex_to_idx[pos]] = 1
+            if pos in self._hex_to_idx:
+                self._board[self._hex_to_idx[pos]] = 1
 
         for pos in white_hex:
-            self._board[self._hex_to_idx[pos]] = 2
+            if pos in self._hex_to_idx:
+                self._board[self._hex_to_idx[pos]] = 2
 
         self._move_cache.clear()
 
@@ -369,7 +464,7 @@ class AbaloneBoard:
         Uses JIT-compiled version for maximum performance.
 
         Returns:
-            np.ndarray of shape [61, 6, 7] - boolean array of legal moves
+            np.ndarray of shape [num_positions, 6, 7] - boolean array of legal moves
             Dimensions: [front_marble, move_direction, move_type]
 
             Move types:
@@ -405,7 +500,7 @@ class AbaloneBoard:
         Execute a move on the board using geometric encoding.
 
         Args:
-            front_marble: Front marble cell index (0-60)
+            front_marble: Front marble cell index (0 to num_positions-1)
             move_direction: Direction of movement (0-5)
             move_type: Type of move (0-6):
                 0: Single marble
@@ -421,7 +516,7 @@ class AbaloneBoard:
             True if move was successful, False otherwise
         """
         # Bounds check (fast, prevents crashes)
-        if front_marble < 0 or front_marble >= 61:
+        if front_marble < 0 or front_marble >= self.num_positions:
             return False
         if move_direction < 0 or move_direction >= 6:
             return False
@@ -459,7 +554,7 @@ class AbaloneBoard:
         Get the board state for neural network input.
 
         Returns:
-            np.ndarray of shape (9, 61) with channels:
+            np.ndarray of shape (9, num_positions) with channels:
                 0: Empty spaces
                 1: Black marbles (player 1)
                 2: White marbles (player 2)
@@ -467,7 +562,7 @@ class AbaloneBoard:
                 4: Distance from edge
                 5-8: Additional features (if not fast_mode)
         """
-        state = np.zeros((9, 61), dtype=np.float32)
+        state = np.zeros((9, self.num_positions), dtype=np.float32)
 
         # Channels 0-2: Occupancy (one-hot encoding)
         state[0] = (self._board == 0).astype(np.float32)
@@ -475,15 +570,15 @@ class AbaloneBoard:
         state[2] = (self._board == 2).astype(np.float32)
 
         # Channels 3-4: Distance features (pre-computed would be even faster)
-        for idx in range(61):
+        for idx in range(self.num_positions):
             x, y = self._idx_to_hex[idx]
             dist_from_center = max(abs(x), abs(y)) if x * y >= 0 else abs(x) + abs(y)
-            state[3, idx] = dist_from_center / 4.0
-            state[4, idx] = (4 - dist_from_center) / 4.0
+            state[3, idx] = dist_from_center / self.radius
+            state[4, idx] = (self.radius - dist_from_center) / self.radius
 
         if not fast_mode:
             # Channels 5-6: Neighbor counts
-            for idx in range(61):
+            for idx in range(self.num_positions):
                 if self._board[idx] != 0:
                     player = self._board[idx]
                     friendly = 0
@@ -501,22 +596,25 @@ class AbaloneBoard:
 
     def copy(self) -> 'AbaloneBoard':
         """Create a deep copy of the board."""
-        new_board = AbaloneBoard()
+        new_board = AbaloneBoard(size=self.size)
         new_board._board = self._board.copy()
         # Cache is already empty from __init__, but clear it to be explicit
         new_board._move_cache.clear()
         return new_board
 
     def flip_state_for_player_2(self, state: np.ndarray) -> np.ndarray:
-        """Flip the state for player 2's perspective (180-degree rotation)."""
+        """Flip the state for player 2's perspective (180-degree rotation).
+
+        Works with any board size.
+        """
         flipped_state = np.zeros_like(state)
 
-        # Create flipped index mapping using class methods
-        flipped_indices = np.zeros(61, dtype=np.int32)
-        for idx in range(61):
-            x, y = AbaloneBoard.idx_to_hex(idx)
+        # Create flipped index mapping using instance data
+        flipped_indices = np.zeros(self.num_positions, dtype=np.int32)
+        for idx in range(self.num_positions):
+            x, y = self._idx_to_hex[idx]
             flipped_hex = (-x, -y)
-            flipped_indices[idx] = AbaloneBoard.hex_to_idx(flipped_hex)
+            flipped_indices[idx] = self._hex_to_idx[flipped_hex]
 
         # Flip occupancy with position reversal
         flipped_state[0] = state[0][flipped_indices]
@@ -540,16 +638,18 @@ class AbaloneBoard:
     def flip_board_for_player_2(self) -> np.ndarray:
         """Flip the board array for player 2's perspective (180-degree rotation with player swap).
 
+        Works with any board size.
+
         Returns:
             np.ndarray: Flipped board array where positions are rotated and players are swapped
         """
-        flipped_board = np.zeros(61, dtype=np.int8)
+        flipped_board = np.zeros(self.num_positions, dtype=np.int8)
 
-        # Create flipped index mapping (cached computation)
-        for idx in range(61):
-            x, y = AbaloneBoard.idx_to_hex(idx)
+        # Create flipped index mapping using instance data
+        for idx in range(self.num_positions):
+            x, y = self._idx_to_hex[idx]
             flipped_hex = (-x, -y)
-            flipped_idx = AbaloneBoard.hex_to_idx(flipped_hex)
+            flipped_idx = self._hex_to_idx[flipped_hex]
 
             # Swap players: 1->2, 2->1, 0->0
             if self._board[idx] == 1:
@@ -571,15 +671,25 @@ class AbaloneBoard:
         return visualize_board(self)
 
     @classmethod
-    def idx_to_hex(cls, idx: int) -> Tuple[int, int]:
-        """Convert flat index to hex coordinates (for debugging)."""
-        if not cls._initialized:
-            cls._initialize_static_data()
-        return cls._idx_to_hex[idx]
+    def idx_to_hex(cls, idx: int, radius: int = 4) -> Tuple[int, int]:
+        """Convert flat index to hex coordinates (for debugging).
+
+        Args:
+            idx: Flat index
+            radius: Board radius (default 4 for standard board)
+        """
+        if radius not in cls._static_cache:
+            cls._initialize_static_data(radius)
+        return cls._static_cache[radius]['idx_to_hex'][idx]
 
     @classmethod
-    def hex_to_idx(cls, hex_pos: Tuple[int, int]) -> int:
-        """Convert hex coordinates to flat index (for setup)."""
-        if not cls._initialized:
-            cls._initialize_static_data()
-        return cls._hex_to_idx[hex_pos]
+    def hex_to_idx(cls, hex_pos: Tuple[int, int], radius: int = 4) -> int:
+        """Convert hex coordinates to flat index (for setup).
+
+        Args:
+            hex_pos: Hex coordinates (x, y)
+            radius: Board radius (default 4 for standard board)
+        """
+        if radius not in cls._static_cache:
+            cls._initialize_static_data(radius)
+        return cls._static_cache[radius]['hex_to_idx'][hex_pos]

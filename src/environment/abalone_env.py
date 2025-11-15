@@ -16,10 +16,11 @@ class AbaloneEnv(gym.Env):
         self.action_space = spaces.Discrete(total_moves)
         
         # Update observation space for channel-based representation
+        # Shape depends on board size
         self.observation_space = spaces.Box(
             low=0,
             high=1,
-            shape=(9, 61),  # 3 channels, 61 valid positions
+            shape=(9, self.board.num_positions),
             dtype=np.int8
         )
 
@@ -38,13 +39,16 @@ class AbaloneEnv(gym.Env):
         """Calculate total possible moves based on board size.
 
         NEW Geometric Action Encoding: [front_marble, move_direction, move_type]
-        - front_marble: 0-60 (61 positions)
+        - front_marble: 0 to num_positions-1 (depends on board size)
         - move_direction: 0-5 (6 directions)
         - move_type: 0-6 (7 types: single, 2-inline, 2-lat-R, 2-lat-L, 3-inline, 3-lat-R, 3-lat-L)
 
-        Total: 61 × 6 × 7 = 2,562 actions (22.2% smaller than old encoding)
+        Total: num_positions × 6 × 7
+        - Size 5 (19 positions): 19 × 6 × 7 = 798 actions
+        - Size 7 (37 positions): 37 × 6 × 7 = 1,554 actions
+        - Size 9 (61 positions): 61 × 6 × 7 = 2,562 actions
         """
-        return 61 * 6 * 7
+        return self.board.num_positions * 6 * 7
     
     def reset(self, seed=None, fast_mode=True):
         super().reset(seed=seed)
@@ -76,7 +80,7 @@ class AbaloneEnv(gym.Env):
         front_marble = action // 6
 
         # Validate action bounds
-        if front_marble >= 61 or front_marble < 0:
+        if front_marble >= self.board.num_positions or front_marble < 0:
             return self._get_observation(fast_mode=fast_mode), -10, True, False, {"invalid_move": True}
 
         # Initialize tracking for current player's action effects
@@ -146,7 +150,15 @@ class AbaloneEnv(gym.Env):
     
     def _check_win(self):
         """Check if the game is over and determine winner.
-        
+
+        Win condition: Lose when you have fewer than half your starting marbles
+        - Size 5 (7 marbles): Lose at 3 or fewer (need to lose 4+)
+        - Size 7 (11 marbles): Lose at 5 or fewer (need to lose 6+)
+        - Size 9 (14 marbles): Lose at 6 or fewer (need to lose 8+, but traditionally 6)
+
+        Note: For standard Abalone (size 9), the traditional rule is lose 6 marbles,
+        which we maintain for compatibility.
+
         Returns:
             Tuple[bool, Optional[int]]: (is_game_over, winner)
             winner is None if game is not over, 1 for black, 2 for white
@@ -154,11 +166,22 @@ class AbaloneEnv(gym.Env):
         # Count marbles for each player
         black_count = np.sum(self.board.get_state(fast_mode=True)[1])
         white_count = np.sum(self.board.get_state(fast_mode=True)[2])
-        
-        # Game ends if either player loses 6 marbles
-        if black_count <= 8:
+
+        # Get initial marble counts and loss thresholds for this board size
+        # Size 5: 7 marbles, lose when you lose 3 marbles (have 4 left)
+        # Size 7: 11 marbles, lose when you lose 5 marbles (have 6 left)
+        # Size 9: 14 marbles, lose when you lose 6 marbles (have 8 left, traditional)
+        size_to_config = {
+            5: {'initial': 7, 'threshold': 4},   # Lose with 3 losses
+            7: {'initial': 11, 'threshold': 6},  # Lose with 5 losses
+            9: {'initial': 14, 'threshold': 8}   # Lose with 6 losses (traditional)
+        }
+        config = size_to_config[self.board.size]
+
+        # Game ends if either player has fewer than threshold marbles
+        if black_count < config['threshold']:
             return True, 2  # White wins
-        elif white_count <= 8:
+        elif white_count < config['threshold']:
             return True, 1  # Black wins
             
         # Check if either player has no valid moves
@@ -206,6 +229,8 @@ class AbaloneEnv(gym.Env):
         Convert an action from player 2's perspective to actual board position.
         Uses central symmetry: flips the cell index and reverses the move direction.
 
+        Works with any board size.
+
         Args:
             action_idx: Action index from player 2's perspective (geometric encoding)
 
@@ -216,10 +241,10 @@ class AbaloneEnv(gym.Env):
             # Decode the geometric action
             front_marble, move_direction, move_type = self.decode_action(action_idx)
 
-            # Flip the front_marble position through central symmetry
-            hex_pos = AbaloneBoard.idx_to_hex(front_marble)
+            # Flip the front_marble position through central symmetry using instance data
+            hex_pos = self.board._idx_to_hex[front_marble]
             flipped_hex = (-hex_pos[0], -hex_pos[1])
-            flipped_front_marble = AbaloneBoard.hex_to_idx(flipped_hex)
+            flipped_front_marble = self.board._hex_to_idx[flipped_hex]
 
             # Flip the move direction (opposite direction)
             # Directions: 0=right, 1=top-right, 2=top-left, 3=left, 4=bottom-left, 5=bottom-right

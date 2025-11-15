@@ -296,3 +296,274 @@ class TestAbaloneBoard:
 
         # Should have moves for both single marbles and the group
         assert total_moves == 16, f"Two diagonal marbles should have 16 moves, got {total_moves}"
+
+
+class TestBoardSizes:
+    """Test different board sizes (radius 2, 3, 4)."""
+
+    def test_board_size_5_initialization(self):
+        """Test radius 2 board (5×5, 19 positions)."""
+        board = AbaloneBoard(size=5)
+        board.initialize_board()
+
+        # Check basic properties
+        assert board.size == 5
+        assert board.radius == 2
+        assert board.num_positions == 19
+
+        # Check marble counts (symmetric starting position)
+        black_count = np.sum(board._board == 1)
+        white_count = np.sum(board._board == 2)
+        assert black_count == 7, f"Radius 2 should have 7 black marbles, got {black_count}"
+        assert white_count == 7, f"Radius 2 should have 7 white marbles, got {white_count}"
+
+        # Check coordinate mappings
+        assert len(board._idx_to_hex) == 19
+        assert len(board._hex_to_idx) == 19
+
+        # Check neighbors array shape
+        assert board._neighbors.shape == (19, 6)
+
+    def test_board_size_7_initialization(self):
+        """Test radius 3 board (7×7, 37 positions)."""
+        board = AbaloneBoard(size=7)
+        board.initialize_board()
+
+        # Check basic properties
+        assert board.size == 7
+        assert board.radius == 3
+        assert board.num_positions == 37
+
+        # Check marble counts (symmetric starting position)
+        black_count = np.sum(board._board == 1)
+        white_count = np.sum(board._board == 2)
+        assert black_count == 11, f"Radius 3 should have 11 black marbles, got {black_count}"
+        assert white_count == 11, f"Radius 3 should have 11 white marbles, got {white_count}"
+
+        # Check coordinate mappings
+        assert len(board._idx_to_hex) == 37
+        assert len(board._hex_to_idx) == 37
+
+        # Check neighbors array shape
+        assert board._neighbors.shape == (37, 6)
+
+    def test_board_size_9_initialization(self):
+        """Test radius 4 board (9×9, 61 positions) - standard Abalone."""
+        board = AbaloneBoard(size=9)
+        board.initialize_board()
+
+        # Check basic properties
+        assert board.size == 9
+        assert board.radius == 4
+        assert board.num_positions == 61
+
+        # Check marble counts
+        black_count = np.sum(board._board == 1)
+        white_count = np.sum(board._board == 2)
+        assert black_count == 14, f"Radius 4 should have 14 black marbles, got {black_count}"
+        assert white_count == 14, f"Radius 4 should have 14 white marbles, got {white_count}"
+
+        # Check coordinate mappings
+        assert len(board._idx_to_hex) == 61
+        assert len(board._hex_to_idx) == 61
+
+        # Check neighbors array shape
+        assert board._neighbors.shape == (61, 6)
+
+    def test_invalid_board_size(self):
+        """Test that invalid board sizes raise ValueError."""
+        with pytest.raises(ValueError):
+            AbaloneBoard(size=6)
+
+        with pytest.raises(ValueError):
+            AbaloneBoard(size=11)
+
+    def test_static_cache_shared(self):
+        """Test that static data is cached and shared across instances."""
+        # Create first board
+        board1 = AbaloneBoard(size=5)
+
+        # Cache should now have radius 2 data
+        assert 2 in AbaloneBoard._static_cache
+
+        # Create second board of same size
+        board2 = AbaloneBoard(size=5)
+
+        # Both should reference same cached data
+        assert board1._neighbors is board2._neighbors
+        assert board1._group_composition is board2._group_composition
+
+    def test_different_sizes_independent(self):
+        """Test that different board sizes have independent data."""
+        board5 = AbaloneBoard(size=5)
+        board7 = AbaloneBoard(size=7)
+        board9 = AbaloneBoard(size=9)
+
+        # Should have different numbers of positions
+        assert board5.num_positions == 19
+        assert board7.num_positions == 37
+        assert board9.num_positions == 61
+
+        # Should have different neighbor arrays
+        assert board5._neighbors.shape[0] == 19
+        assert board7._neighbors.shape[0] == 37
+        assert board9._neighbors.shape[0] == 61
+
+    def test_small_board_valid_moves(self):
+        """Test that valid moves work correctly on small board."""
+        board = AbaloneBoard(size=5)
+        board.initialize_board()
+
+        # Get valid moves for black (player 1)
+        moves = board.get_valid_moves(1)
+
+        # Should have shape [19, 6, 7] for radius 2 board
+        assert moves.shape == (19, 6, 7)
+
+        # Should have some valid moves
+        total_moves = np.sum(moves)
+        assert total_moves > 0, "Should have valid moves on initialized small board"
+
+    def test_medium_board_valid_moves(self):
+        """Test that valid moves work correctly on medium board."""
+        board = AbaloneBoard(size=7)
+        board.initialize_board()
+
+        # Get valid moves for black (player 1)
+        moves = board.get_valid_moves(1)
+
+        # Should have shape [37, 6, 7] for radius 3 board
+        assert moves.shape == (37, 6, 7)
+
+        # Should have some valid moves
+        total_moves = np.sum(moves)
+        assert total_moves > 0, "Should have valid moves on initialized medium board"
+
+    def test_small_board_state_representation(self):
+        """Test state representation for small board."""
+        board = AbaloneBoard(size=5)
+        board.initialize_board()
+
+        state = board.get_state(fast_mode=True)
+
+        # Should have correct shape for radius 2 board
+        assert state.shape[0] == 9, "Should have 9 feature channels"
+        assert state.shape[1] == 19, f"Should have 19 positions, got {state.shape[1]}"
+
+        # Check marble counts in state
+        black_positions = (state[1] == 1.0)
+        white_positions = (state[2] == 1.0)
+        assert np.sum(black_positions) == 7, "Should have 7 black marbles in state"
+        assert np.sum(white_positions) == 7, "Should have 7 white marbles in state"
+
+    def test_backward_compatibility_default_size(self):
+        """Test that default board creation still works (backward compatibility)."""
+        board = AbaloneBoard()  # No size specified
+        board.initialize_board()
+
+        # Should default to size 9 (standard Abalone)
+        assert board.size == 9
+        assert board.num_positions == 61
+        assert np.sum(board._board == 1) == 14
+        assert np.sum(board._board == 2) == 14
+
+    def test_flip_state_small_board(self):
+        """Test that flip_state_for_player_2 works correctly on small board."""
+        board = AbaloneBoard(size=5)
+        board.initialize_board()
+
+        # Get state
+        state = board.get_state(fast_mode=True)
+
+        # Flip state
+        flipped_state = board.flip_state_for_player_2(state)
+
+        # Should have same shape
+        assert flipped_state.shape == state.shape
+        assert flipped_state.shape == (9, 19)
+
+        # Black and white should be swapped
+        # Original black count should equal flipped white count
+        original_black = np.sum(state[1])
+        original_white = np.sum(state[2])
+        flipped_black = np.sum(flipped_state[1])
+        flipped_white = np.sum(flipped_state[2])
+
+        assert original_black == flipped_white, "Black should become white"
+        assert original_white == flipped_black, "White should become black"
+
+    def test_flip_board_small_board(self):
+        """Test that flip_board_for_player_2 works correctly on small board."""
+        board = AbaloneBoard(size=5)
+        board.initialize_board()
+
+        # Flip board
+        flipped_board = board.flip_board_for_player_2()
+
+        # Should have correct size
+        assert flipped_board.shape == (19,)
+
+        # Marble counts should be same but swapped
+        original_black = np.sum(board._board == 1)
+        original_white = np.sum(board._board == 2)
+        flipped_black = np.sum(flipped_board == 1)
+        flipped_white = np.sum(flipped_board == 2)
+
+        assert original_black == flipped_white
+        assert original_white == flipped_black
+
+    def test_flip_state_medium_board(self):
+        """Test that flip_state_for_player_2 works correctly on medium board."""
+        board = AbaloneBoard(size=7)
+        board.initialize_board()
+
+        state = board.get_state(fast_mode=True)
+        flipped_state = board.flip_state_for_player_2(state)
+
+        assert flipped_state.shape == (9, 37)
+        assert np.sum(state[1]) == np.sum(flipped_state[2])
+        assert np.sum(state[2]) == np.sum(flipped_state[1])
+
+    def test_make_move_small_board(self):
+        """Test that make_move works correctly on small board."""
+        board = AbaloneBoard(size=5)
+        board.initialize_board()
+
+        # Get valid moves for player 1
+        valid_moves = board.get_valid_moves(1)
+        assert valid_moves.shape == (19, 6, 7)
+
+        # Find a valid move
+        valid_indices = np.argwhere(valid_moves)
+        assert len(valid_indices) > 0, "Should have valid moves"
+
+        front_marble, move_direction, move_type = valid_indices[0]
+
+        # Make the move
+        success = board.make_move(front_marble, move_direction, move_type, validate=True)
+        assert success, "Valid move should succeed"
+
+        # Test bounds checking with out-of-range marble
+        invalid_success = board.make_move(100, 0, 0)
+        assert not invalid_success, "Out of bounds marble should be rejected"
+
+    def test_make_move_medium_board(self):
+        """Test that make_move works correctly on medium board."""
+        board = AbaloneBoard(size=7)
+        board.initialize_board()
+
+        # Get valid moves
+        valid_moves = board.get_valid_moves(1)
+        assert valid_moves.shape == (37, 6, 7)
+
+        # Find and execute a valid move
+        valid_indices = np.argwhere(valid_moves)
+        assert len(valid_indices) > 0
+
+        front_marble, move_direction, move_type = valid_indices[0]
+        success = board.make_move(front_marble, move_direction, move_type, validate=True)
+        assert success
+
+        # Test bounds - marble index 61 should be invalid on size 7 board
+        invalid_success = board.make_move(61, 0, 0)
+        assert not invalid_success, "Marble index 61 should be invalid on 37-position board"

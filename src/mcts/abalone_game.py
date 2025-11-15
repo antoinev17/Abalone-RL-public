@@ -29,11 +29,19 @@ class AbaloneGame:
     - Symmetries for data augmentation
     """
 
-    def __init__(self):
-        """Initialize game with board and symmetry handler."""
-        self.board_size = 61  # Hexagonal board positions
-        self.action_size = 2562  # 61 positions * 6 directions * 7 move types
-        self.symmetry = GeometricSymmetry()
+    def __init__(self, board_size=9):
+        """
+        Initialize game with board and symmetry handler.
+
+        Args:
+            board_size: Board size (5, 7, or 9) - default 9
+        """
+        self.size = board_size
+        # Calculate positions and action size based on board size
+        num_positions = {5: 19, 7: 37, 9: 61}[board_size]
+        self.board_size = num_positions
+        self.action_size = num_positions * 6 * 7  # positions * directions * move types
+        self.symmetry = GeometricSymmetry(board_size=board_size)
 
     def getInitBoard(self):
         """
@@ -42,7 +50,7 @@ class AbaloneGame:
         Returns:
             AbaloneBoard: Fresh board in starting position
         """
-        board = AbaloneBoard()
+        board = AbaloneBoard(size=self.size)
         board.initialize_board()  # Set up initial marble positions
         return board
 
@@ -78,7 +86,7 @@ class AbaloneGame:
         """
         # PERFORMANCE: Use fast shallow copy for board state only
         # AbaloneBoard has minimal state - just _board array and caches
-        next_board = AbaloneBoard()
+        next_board = AbaloneBoard(size=self.size)
         next_board._board = board._board.copy()  # Fast numpy copy
         # Don't copy caches - they'll be regenerated if needed
 
@@ -132,11 +140,18 @@ class AbaloneGame:
         black_count = np.count_nonzero(board._board == 1)
         white_count = np.count_nonzero(board._board == 2)
 
-        # Check win conditions (lose 6 marbles = 14 - 6 = 8 remaining)
-        if black_count <= 8:
+        # Get win threshold based on board size
+        # Size 5: 7 marbles, lose when <4 (lost 3+)
+        # Size 7: 11 marbles, lose when <6 (lost 5+)
+        # Size 9: 14 marbles, lose when <8 (lost 6+)
+        size_to_threshold = {5: 4, 7: 6, 9: 8}
+        threshold = size_to_threshold[self.size]
+
+        # Check win conditions
+        if black_count < threshold:
             # Black lost
             return -1.0 if player == 1 else 1.0
-        elif white_count <= 8:
+        elif white_count < threshold:
             # White lost
             return 1.0 if player == 1 else -1.0
 
@@ -166,7 +181,7 @@ class AbaloneGame:
         else:
             # PERFORMANCE: Fast shallow copy instead of deepcopy
             # White's turn - flip board so White appears as "Black"
-            flipped_board = AbaloneBoard()
+            flipped_board = AbaloneBoard(size=self.size)
             flipped_board._board = board.flip_board_for_player_2()
             # Don't copy caches - they'll be regenerated if needed
             return flipped_board
@@ -213,7 +228,7 @@ class AbaloneGame:
         # 6-11: Reflection then rotation by k*60° (k=0,1,2,3,4,5)
         for symmetry_id in range(12):
             # Create transformed board and policy
-            transformed_board = AbaloneBoard()
+            transformed_board = AbaloneBoard(size=board.size)
             transformed_pi = np.zeros_like(pi)
 
             # PERFORMANCE: Only transform non-zero policy entries

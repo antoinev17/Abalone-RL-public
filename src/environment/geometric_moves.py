@@ -71,17 +71,18 @@ def _jit_get_valid_moves_geometric(board, player, neighbors):
     JIT-compiled function to generate valid moves in geometric encoding.
 
     Args:
-        board: Board state [61] with 0=empty, 1=black, 2=white
+        board: Board state [num_positions] with 0=empty, 1=black, 2=white
         player: Current player (1 or 2)
-        neighbors: Neighbor lookup array [61, 6]
+        neighbors: Neighbor lookup array [num_positions, 6]
 
     Returns:
-        valid_moves: Boolean array [61, 6, 7] indicating valid moves
+        valid_moves: Boolean array [num_positions, 6, 7] indicating valid moves
     """
-    valid_moves = np.zeros((61, 6, 7), dtype=np.bool_)
+    num_positions = board.shape[0]
+    valid_moves = np.zeros((num_positions, 6, 7), dtype=np.bool_)
 
     # For each potential front marble
-    for front_marble in range(61):
+    for front_marble in range(num_positions):
         # Skip if no marble here
         if board[front_marble] != player:
             continue

@@ -47,6 +47,7 @@ class AlphaZeroTrainer:
         Args:
             network: Neural network (GNN) for policy and value prediction
             args: Training configuration dictionary with:
+                - board_size: Board size (5, 7, or 9) - default 9
                 - numIters: Number of training iterations
                 - numEps: Number of self-play episodes per iteration
                 - tempThreshold: Episode step to switch from temp=1 to temp=0
@@ -66,41 +67,51 @@ class AlphaZeroTrainer:
             num_workers: Number of parallel workers for self-play (None = sequential)
         """
         self.network = network
-        self.game = AbaloneGame()
+        self.board_size = args.get('board_size', 9)
+        self.game = AbaloneGame(board_size=self.board_size)
         self.args = args
         self.use_wandb = use_wandb and WANDB_AVAILABLE
         self.num_workers = num_workers
+
+        # Calculate dynamic dimensions based on board size
+        self.num_positions = {5: 19, 7: 37, 9: 61}[self.board_size]
+        self.action_dim = self.num_positions * 6 * 7
 
         # Initialize wandb if requested
         if self.use_wandb:
             wandb.init(
                 project="abalone-alphazero",
                 config=args,
-                name=f"alphazero_{time.strftime('%Y%m%d_%H%M%S')}"
+                name=f"alphazero_size{self.board_size}_{time.strftime('%Y%m%d_%H%M%S')}"
             )
             wandb.watch(self.network, log='all', log_freq=100)
 
         # Create CPU copy for MCTS (inference is faster on CPU)
         training_device = next(network.parameters()).device
         if num_workers and num_workers > 1:
+            print(f"Board size: {self.board_size} ({self.num_positions} positions, {self.action_dim} actions)")
             print(f"Training device: {training_device}, MCTS device: CPU ({num_workers} parallel workers)")
         else:
+            print(f"Board size: {self.board_size} ({self.num_positions} positions, {self.action_dim} actions)")
             print(f"Training device: {training_device}, MCTS device: CPU")
 
-        from src.models.shared_gnn import create_shared_gnn_networks
-        self.mcts_network, _ = create_shared_gnn_networks(
-            state_dim=(9, 61),
-            action_dim=2562,
-            hidden_dim=args.get('hidden_dim', 256),
-            num_layers=args.get('num_layers', 5),
-            head_dim=args.get('head_dim', 32),
+        from src.models.scalable_alphazero_gnn import create_scalable_alphazero_networks
+        self.mcts_network, _ = create_scalable_alphazero_networks(
+            state_dim=(9, self.num_positions),
+            action_dim=self.action_dim,
+            hidden_dim=args.get('hidden_dim', 512),
+            num_layers=args.get('num_layers', 3),
+            dropout=args.get('dropout', 0.3),
+            edge_feature_dim=6,
+            mlp_layers=args.get('mlp_layers', 1),
             device='cpu'
         )
         # Copy weights
         self.mcts_network.shared_network.load_state_dict(network.shared_network.state_dict())
 
         # MCTS with CPU network (for sequential execution)
-        self.mcts = MCTS(self.game, self.mcts_network, args)
+        # Pass shared_network since MCTS needs both policy and value
+        self.mcts = MCTS(self.game, self.mcts_network.shared_network, args)
 
         # Training history
         self.trainExamplesHistory = []  # List of example buffers
@@ -143,9 +154,10 @@ class AlphaZeroTrainer:
         move_type = remainder % 7
 
         # Flip front marble position (180° rotation)
-        hex_pos = AbaloneBoard.idx_to_hex(front_marble)
+        radius = {5: 2, 7: 3, 9: 4}[self.board_size]
+        hex_pos = AbaloneBoard.idx_to_hex(front_marble, radius=radius)
         flipped_hex = (-hex_pos[0], -hex_pos[1])
-        flipped_front_marble = AbaloneBoard.hex_to_idx(flipped_hex)
+        flipped_front_marble = AbaloneBoard.hex_to_idx(flipped_hex, radius=radius)
 
         # Flip direction (opposite direction)
         flipped_direction = (move_direction + 3) % 6
@@ -338,7 +350,7 @@ class AlphaZeroTrainer:
                 # Sequential self-play
                 for eps in range(self.args.get('numEps', 100)):
                     # Reset MCTS tree for new episode
-                    self.mcts = MCTS(self.game, self.mcts_network, self.args)
+                    self.mcts = MCTS(self.game, self.mcts_network.shared_network, self.args)
 
                     # Execute self-play episode
                     episode_examples = self.executeEpisode()
@@ -373,38 +385,42 @@ class AlphaZeroTrainer:
             self.saveCheckpoint(folder=self.checkpoint_folder, filename='temp.pth.tar')
 
             # Create CPU copies of networks for arena (faster inference)
-            from src.models.shared_gnn import create_shared_gnn_networks
+            from src.models.scalable_alphazero_gnn import create_scalable_alphazero_networks
 
             # Previous network on CPU
-            prev_network_cpu, _ = create_shared_gnn_networks(
-                state_dim=(9, 61),
-                action_dim=2562,
-                hidden_dim=self.args.get('hidden_dim', 256),
-                num_layers=self.args.get('num_layers', 5),
-                head_dim=self.args.get('head_dim', 32),
+            prev_network_cpu, _ = create_scalable_alphazero_networks(
+                state_dim=(9, self.num_positions),
+                action_dim=self.action_dim,
+                hidden_dim=self.args.get('hidden_dim', 512),
+                num_layers=self.args.get('num_layers', 3),
+                dropout=self.args.get('dropout', 0.3),
+                edge_feature_dim=6,
+                mlp_layers=self.args.get('mlp_layers', 1),
                 device='cpu'
             )
             prev_network_cpu.shared_network.load_state_dict(self.network.shared_network.state_dict())
             prev_network_cpu.eval()
 
-            prev_mcts = MCTS(self.game, prev_network_cpu, self.args)
+            prev_mcts = MCTS(self.game, prev_network_cpu.shared_network, self.args)
 
             # Train network on examples
             self.train(trainExamples)
 
             # New network on CPU for arena
-            new_network_cpu, _ = create_shared_gnn_networks(
-                state_dim=(9, 61),
-                action_dim=2562,
-                hidden_dim=self.args.get('hidden_dim', 256),
-                num_layers=self.args.get('num_layers', 5),
-                head_dim=self.args.get('head_dim', 32),
+            new_network_cpu, _ = create_scalable_alphazero_networks(
+                state_dim=(9, self.num_positions),
+                action_dim=self.action_dim,
+                hidden_dim=self.args.get('hidden_dim', 512),
+                num_layers=self.args.get('num_layers', 3),
+                dropout=self.args.get('dropout', 0.3),
+                edge_feature_dim=6,
+                mlp_layers=self.args.get('mlp_layers', 1),
                 device='cpu'
             )
             new_network_cpu.shared_network.load_state_dict(self.network.shared_network.state_dict())
             new_network_cpu.eval()
 
-            new_mcts = MCTS(self.game, new_network_cpu, self.args)
+            new_mcts = MCTS(self.game, new_network_cpu.shared_network, self.args)
 
             # Evaluate new network vs previous
             print("\nEvaluating new model...")
@@ -484,24 +500,18 @@ class AlphaZeroTrainer:
                 boards, target_pis, target_vs = zip(*batch)
 
                 # Build batched graph input
-                graph_builder = AbaloneGraphBuilder()
+                graph_builder = AbaloneGraphBuilder(board_size=self.board_size)
                 states = []
                 for board in boards:
                     state = board.get_state(fast_mode=True)
                     states.append(state)
 
-                # Use graph_builder's batch method for proper PyG batching
-                states_array = np.array(states)  # Shape: [batch_size, 9, 61]
-                node_features_batched, edge_index_batched, edge_attr_batched, batch_indices = \
-                    graph_builder.batch_state_to_graph(states_array)
+                # Use graph_builder's batch method for proper PyG batching with global node
+                states_array = np.array(states)  # Shape: [batch_size, 9, num_positions]
+                graph_data = graph_builder.batch_state_to_graph_with_global_node(states_array)
 
-                # Create graph input dict
-                graph_input = {
-                    'node_features': node_features_batched,
-                    'edge_index': edge_index_batched,
-                    'edge_attr': edge_attr_batched,
-                    'batch': batch_indices
-                }
+                # graph_data is already a dict with correct keys
+                graph_input = graph_data
 
                 # Move to device
                 device = next(self.network.parameters()).device
@@ -513,8 +523,8 @@ class AlphaZeroTrainer:
                 target_pis = torch.FloatTensor(np.array(target_pis)).to(device)
                 target_vs = torch.FloatTensor(np.array(target_vs)).unsqueeze(1).to(device)
 
-                # Forward pass
-                out_pi, out_v = self.network(graph_input, return_value=True)
+                # Forward pass - use shared_network to get both policy and value
+                out_pi, out_v = self.network.shared_network(graph_input, return_value=True)
 
                 # Compute losses
                 pi_loss = F.cross_entropy(out_pi, target_pis)

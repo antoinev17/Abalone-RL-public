@@ -306,7 +306,162 @@ class AbaloneGraphBuilder:
         for i in range(batch_size):
             batch[i * self.num_nodes:(i + 1) * self.num_nodes] = i
         
-        return node_features, batched_edge_index, batched_edge_features, batch 
+        return node_features, batched_edge_index, batched_edge_features, batch
+
+    def state_to_graph_with_global_node(self, state: np.ndarray) -> dict:
+        """
+        Convert Abalone board state to graph with a global node (as in ScalableAlphaZero paper).
+
+        This is simpler than the out-of-bounds approach:
+        - Takes the 5 features directly from board.get_state(fast_mode=True)
+        - Adds a global node connected to all board positions
+        - Global node edges have no direction (separate edge feature)
+
+        Args:
+            state: Numpy array from board.get_state(fast_mode=True),
+                   shape [5, num_positions] where num_positions depends on board_size
+
+        Returns:
+            Dictionary with:
+                - 'node_features': [num_positions + 1, 6] tensor (board + 1 global, 6 features)
+                - 'edge_index': [2, num_edges] edge connectivity
+                - 'edge_attr': [num_edges, 6] edge features (6 directions, zeros for global)
+        """
+        num_board_nodes = len(self.valid_positions)  # Dynamic based on board_size
+        global_node_idx = num_board_nodes
+        total_nodes = num_board_nodes + 1
+
+        # Create node features [62, 6]
+        node_features = np.zeros((total_nodes, 6), dtype=np.float32)
+
+        # Board nodes: 5 features from state + is_global flag (0)
+        # State channels are [empty, black, white, dist_center, dist_edge]
+        for i in range(num_board_nodes):
+            node_features[i, 0] = state[0, i]  # empty
+            node_features[i, 1] = state[1, i]  # black
+            node_features[i, 2] = state[2, i]  # white
+            node_features[i, 3] = state[3, i]  # dist_center
+            node_features[i, 4] = state[4, i]  # dist_edge
+            node_features[i, 5] = 0.0          # is_global = 0
+
+        # Global node: all zeros except is_global flag = 1
+        node_features[global_node_idx, 5] = 1.0
+
+        # Build edges
+        edge_sources = []
+        edge_targets = []
+        edge_features = []
+
+        # 1. Regular board edges (between board positions)
+        for pos in self.valid_positions:
+            pos_idx = self.position_to_index[pos]
+
+            for direction in self.directions:
+                neighbor = (pos[0] + direction[0], pos[1] + direction[1])
+
+                if neighbor in self.board._hex_to_idx:
+                    neighbor_idx = self.position_to_index[neighbor]
+                    edge_sources.append(pos_idx)
+                    edge_targets.append(neighbor_idx)
+                    # 6-dim direction encoding
+                    edge_features.append(self.direction_encodings[direction])
+
+        # 2. Global node edges (bidirectional: global <-> all board nodes)
+        # Edge feature: all zeros (no direction for global connections)
+        global_edge_feat = [0.0, 0.0, 0.0, 0.0, 0.0, 0.0]
+
+        for board_idx in range(num_board_nodes):
+            # Edge from global to board node
+            edge_sources.append(global_node_idx)
+            edge_targets.append(board_idx)
+            edge_features.append(global_edge_feat)
+
+            # Edge from board node to global
+            edge_sources.append(board_idx)
+            edge_targets.append(global_node_idx)
+            edge_features.append(global_edge_feat)
+
+        # Convert to tensors
+        edge_index = torch.tensor([edge_sources, edge_targets], dtype=torch.long)
+        edge_attr = torch.tensor(edge_features, dtype=torch.float32)
+        node_features_tensor = torch.from_numpy(node_features).float()
+
+        return {
+            'node_features': node_features_tensor,
+            'edge_index': edge_index,
+            'edge_attr': edge_attr
+        }
+
+    def batch_state_to_graph_with_global_node(self, states: np.ndarray) -> dict:
+        """
+        Convert batch of states to graphs with global nodes (optimized).
+
+        This is much faster than looping because:
+        - Edge structure is identical for all graphs (pre-computed)
+        - Node features built with vectorized NumPy operations
+        - Edge index/attr replicated efficiently with PyTorch operations
+
+        Args:
+            states: Batch of states from board.get_state(fast_mode=True),
+                   shape [batch_size, 9, num_positions] (uses only first 5 channels)
+                   num_positions depends on board_size
+
+        Returns:
+            Dictionary with batched graph data for PyTorch Geometric
+        """
+        batch_size = states.shape[0]
+        num_board_nodes = len(self.valid_positions)  # Dynamic based on board_size
+        total_nodes = num_board_nodes + 1  # board nodes + 1 global
+
+        # Build node features for entire batch using vectorized operations
+        # Shape: [batch_size, 62, 6]
+        node_features_np = np.zeros((batch_size, total_nodes, 6), dtype=np.float32)
+
+        # Board nodes: broadcast state features across batch
+        # states shape: [batch_size, 9, 61] but we only use first 5 channels
+        # Transpose to [batch_size, 61, 5] and copy to node features
+        node_features_np[:, :num_board_nodes, :5] = states[:, :5, :].transpose(0, 2, 1)  # First 5 channels
+        # is_global flag already 0 for board nodes
+
+        # Global node: set is_global flag to 1
+        node_features_np[:, num_board_nodes, 5] = 1.0
+
+        # Flatten to [batch_size * 62, 6] for PyTorch Geometric
+        node_features = torch.from_numpy(node_features_np.reshape(-1, 6)).float()
+
+        # Pre-compute edge structure once (same for all graphs)
+        if not hasattr(self, '_global_edge_index') or not hasattr(self, '_global_edge_attr'):
+            # Build edge structure once and cache it
+            template_graph = self.state_to_graph_with_global_node(states[0])
+            self._global_edge_index = template_graph['edge_index']
+            self._global_edge_attr = template_graph['edge_attr']
+            self._num_edges_per_graph = self._global_edge_index.shape[1]
+
+        # Replicate edge structure for batch using efficient operations
+        num_edges = self._num_edges_per_graph
+        edge_indices = []
+
+        for b in range(batch_size):
+            offset = b * total_nodes
+            edge_index_batch = self._global_edge_index.clone()
+            edge_index_batch += offset  # Broadcast addition
+            edge_indices.append(edge_index_batch)
+
+        # Concatenate edge indices
+        edge_index = torch.cat(edge_indices, dim=1)
+
+        # Edge attributes: same for all graphs, just repeat
+        edge_attr = self._global_edge_attr.repeat(batch_size, 1)
+
+        # Batch assignment: [0,0,...,0, 1,1,...,1, ..., B-1,B-1,...,B-1]
+        batch = torch.arange(batch_size, dtype=torch.long).repeat_interleave(total_nodes)
+
+        return {
+            'node_features': node_features,
+            'edge_index': edge_index,
+            'edge_attr': edge_attr,
+            'batch': batch
+        }
 
 class GINConvWithEdgeFeatures(nn.Module):
     def __init__(self, node_dim: int, edge_dim: int, output_dim: int, aggregation: str = 'sum'):

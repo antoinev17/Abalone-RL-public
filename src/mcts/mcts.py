@@ -228,20 +228,19 @@ class MCTS:
         # Get board state
         state = canonicalBoard.get_state(fast_mode=True)
 
-        # Convert to graph format for GNN
+        # Convert to graph format for GNN with global node
         # Create graph builder if not cached
         if not hasattr(self, '_graph_builder'):
-            self._graph_builder = AbaloneGraphBuilder()
+            self._graph_builder = AbaloneGraphBuilder(board_size=canonicalBoard.size)
 
-        node_features = self._graph_builder.state_to_graph_features(state)
-        edge_index = self._graph_builder.edge_index
-        edge_attr = self._graph_builder.edge_features
+        # Use global node format for ScalableAlphaZero
+        graph_data = self._graph_builder.state_to_graph_with_global_node(state)
 
-        # Create graph input dict (network expects [num_nodes, features], not batched)
+        # Convert numpy arrays to tensors
         graph_input = {
-            'node_features': torch.FloatTensor(node_features),  # [61, 6]
-            'edge_index': edge_index,  # Already a tensor
-            'edge_attr': edge_attr  # Already a tensor
+            'node_features': torch.FloatTensor(graph_data['node_features']),
+            'edge_index': graph_data['edge_index'],  # Already a tensor
+            'edge_attr': graph_data['edge_attr']  # Already a tensor
         }
 
         # Get prediction from network (network is on CPU for fast inference)

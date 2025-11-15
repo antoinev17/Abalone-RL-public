@@ -47,8 +47,10 @@ def test_valid_action_execution(env):
     """Test that valid actions can be executed."""
     env.reset()
 
-    # Get valid moves from board (geometric encoding: [61, 6, 7])
-    valid_moves = env.board.get_valid_moves(1)
+    initial_player = env.current_player
+
+    # Get valid moves from board for current player (geometric encoding: [61, 6, 7])
+    valid_moves = env.board.get_valid_moves(initial_player)
     valid_indices = np.argwhere(valid_moves)
 
     assert len(valid_indices) > 0, "Should have valid moves at start"
@@ -62,7 +64,7 @@ def test_valid_action_execution(env):
 
     assert not info.get("invalid_move", False), "Valid action should succeed"
     assert obs.shape == (9, 61), "Observation shape should be correct"
-    assert env.current_player == 2, "Player should switch after valid move"
+    assert env.current_player == (3 - initial_player), "Player should switch after valid move"
 
 
 def test_invalid_action_rejection(env):
@@ -107,9 +109,9 @@ def test_win_condition(env):
     # Clear the board
     env.board.empty_board()
 
-    # Place 8 black marbles (at the threshold)
+    # Place 7 black marbles (below threshold of 8)
     black_positions = [(-4, -4), (-3, -4), (-4, -3), (-3, -3),
-                       (-2, -2), (-1, -2), (-2, -1), (-1, -1)]
+                       (-2, -2), (-1, -2), (-2, -1)]
     for pos in black_positions:
         env.board._board[env.board._hex_to_idx[pos]] = 1
 
@@ -120,7 +122,7 @@ def test_win_condition(env):
     for pos in white_positions:
         env.board._board[env.board._hex_to_idx[pos]] = 2
 
-    # Check win condition - black has only 8 marbles so white wins
+    # Check win condition - black has only 7 marbles (< 8 threshold) so white wins
     done, winner = env._check_win()
     assert done == True
     assert winner == 2
@@ -207,10 +209,11 @@ def test_single_marble_inline_move(env):
     """Test that a single marble move (inline) works correctly."""
     env.reset()
 
-    # Find a black marble that can move
-    black_positions = np.where(env.board._board == 1)[0]
+    # Find marbles for current player
+    current_player = env.current_player
+    player_positions = np.where(env.board._board == current_player)[0]
 
-    for front_marble in black_positions:
+    for front_marble in player_positions:
         # Try moving in each direction
         for move_direction in range(6):
             target_idx = env.board._neighbors[front_marble, move_direction]
@@ -374,3 +377,198 @@ def test_invalid_move_rejection(env):
                 obs, reward, done, truncated, info = env.step(action)
                 assert info.get("invalid_move", False), "Should reject move to occupied space"
                 return
+
+
+def test_small_board_initialization():
+    """Test that small board (size 5) initializes correctly."""
+    config = SimpleNamespace()
+    config.environment = SimpleNamespace()
+    config.environment.board_size = 5
+    env = AbaloneEnv(config)
+
+    # Check action space (19 positions × 6 directions × 7 move types = 798)
+    assert env.action_space.n == 19 * 6 * 7, f"Expected 798 actions, got {env.action_space.n}"
+
+    # Check observation space (9 channels × 19 positions)
+    assert env.observation_space.shape == (9, 19), f"Expected (9, 19), got {env.observation_space.shape}"
+
+    # Reset and check state
+    obs, info = env.reset()
+    assert obs.shape == (9, 19)
+
+    # Check marble counts (7 per player for size 5)
+    black_count = np.sum(obs[1])
+    white_count = np.sum(obs[2])
+    assert black_count == 7, f"Expected 7 black marbles, got {black_count}"
+    assert white_count == 7, f"Expected 7 white marbles, got {white_count}"
+
+
+def test_medium_board_initialization():
+    """Test that medium board (size 7) initializes correctly."""
+    config = SimpleNamespace()
+    config.environment = SimpleNamespace()
+    config.environment.board_size = 7
+    env = AbaloneEnv(config)
+
+    # Check action space (37 positions × 6 directions × 7 move types = 1554)
+    assert env.action_space.n == 37 * 6 * 7, f"Expected 1554 actions, got {env.action_space.n}"
+
+    # Check observation space (9 channels × 37 positions)
+    assert env.observation_space.shape == (9, 37), f"Expected (9, 37), got {env.observation_space.shape}"
+
+    # Reset and check state
+    obs, info = env.reset()
+    assert obs.shape == (9, 37)
+
+    # Check marble counts (11 per player for size 7)
+    black_count = np.sum(obs[1])
+    white_count = np.sum(obs[2])
+    assert black_count == 11, f"Expected 11 black marbles, got {black_count}"
+    assert white_count == 11, f"Expected 11 white marbles, got {white_count}"
+
+
+def test_small_board_step():
+    """Test that stepping works correctly on small board."""
+    config = SimpleNamespace()
+    config.environment = SimpleNamespace()
+    config.environment.board_size = 5
+    env = AbaloneEnv(config)
+    env.reset()
+
+    # Get a valid move
+    valid_moves = env.board.get_valid_moves(env.current_player)
+    assert valid_moves.shape == (19, 6, 7)
+
+    valid_indices = np.argwhere(valid_moves)
+    assert len(valid_indices) > 0, "Should have valid moves"
+
+    front_marble, move_direction, move_type = valid_indices[0]
+    action = env.encode_action(front_marble, move_direction, move_type)
+
+    # Execute the move
+    obs, reward, done, truncated, info = env.step(action)
+
+    # Verify observation shape
+    assert obs.shape == (9, 19)
+    assert not info.get("invalid_move", False), "Valid move should succeed"
+
+
+def test_win_condition_small_board():
+    """Test win condition works correctly on small board.
+
+    Size 5: Start with 7 marbles, lose when you lose 3 marbles (have <4 left).
+    """
+    config = SimpleNamespace()
+    config.environment = SimpleNamespace()
+    config.environment.board_size = 5
+    env = AbaloneEnv(config)
+    env.reset()
+
+    # Test 1: White has 4 marbles (threshold) - should still be playing
+    env.board._board.fill(0)
+    for i in range(4):
+        env.board._board[i] = 1  # 4 black marbles
+    for i in range(4, 8):
+        env.board._board[i] = 2  # 4 white marbles (at threshold)
+
+    done, winner = env._check_win()
+    assert not done, "Game should still be playing when white has exactly 4 marbles"
+
+    # Test 2: White has 3 marbles (below threshold) - black wins
+    env.board._board.fill(0)
+    for i in range(4):
+        env.board._board[i] = 1  # 4 black marbles
+    for i in range(4, 7):
+        env.board._board[i] = 2  # 3 white marbles (lost 4)
+
+    done, winner = env._check_win()
+    assert done, "Game should be over when white has <4 marbles"
+    assert winner == 1, "Black should win when white has only 3 marbles"
+
+    # Test 3: Black has 4 marbles (threshold) - should still be playing
+    env.board._board.fill(0)
+    for i in range(4):
+        env.board._board[i] = 1  # 4 black marbles (at threshold)
+    for i in range(4, 8):
+        env.board._board[i] = 2  # 4 white marbles
+
+    done, winner = env._check_win()
+    assert not done, "Game should still be playing when black has exactly 4 marbles"
+
+    # Test 4: Black has 3 marbles - white wins
+    env.board._board.fill(0)
+    for i in range(3):
+        env.board._board[i] = 1  # 3 black marbles
+    for i in range(3, 7):
+        env.board._board[i] = 2  # 4 white marbles
+
+    done, winner = env._check_win()
+    assert done, "Game should be over when black has <4 marbles"
+    assert winner == 2, "White should win when black has only 3 marbles"
+
+
+def test_win_condition_medium_board():
+    """Test win condition works correctly on medium board.
+
+    Size 7: Start with 11 marbles, lose when you have <6 (lost 5 or more).
+    """
+    config = SimpleNamespace()
+    config.environment = SimpleNamespace()
+    config.environment.board_size = 7
+    env = AbaloneEnv(config)
+    env.reset()
+
+    # Test 1: White has 6 marbles (at threshold) - should still be playing
+    env.board._board.fill(0)
+    for i in range(6):
+        env.board._board[i] = 1  # 6 black marbles
+    for i in range(6, 12):
+        env.board._board[i] = 2  # 6 white marbles (at threshold)
+
+    done, winner = env._check_win()
+    assert not done, "Game should still be playing when white has exactly 6 marbles"
+
+    # Test 2: White has 5 marbles (below threshold) - black wins
+    env.board._board.fill(0)
+    for i in range(6):
+        env.board._board[i] = 1  # 6 black marbles
+    for i in range(6, 11):
+        env.board._board[i] = 2  # 5 white marbles
+
+    done, winner = env._check_win()
+    assert done, "Game should be over when white has <6 marbles"
+    assert winner == 1, "Black should win when white has only 5 marbles"
+
+
+def test_flip_action_small_board():
+    """Test action flipping works on small board."""
+    config = SimpleNamespace()
+    config.environment = SimpleNamespace()
+    config.environment.board_size = 5
+    env = AbaloneEnv(config)
+    env.reset()
+
+    # Test a few positions
+    test_cases = [
+        (0, 0, 0),   # First position
+        (9, 2, 1),   # Middle position
+        (18, 5, 0),  # Last position
+    ]
+
+    for front_marble, move_direction, move_type in test_cases:
+        # Encode original action
+        action = env.encode_action(front_marble, move_direction, move_type)
+
+        # Flip it
+        flipped_action = env.flip_action_for_player_2(action)
+
+        # Should not be -1 (invalid)
+        assert flipped_action != -1, f"Flipping failed for position {front_marble}"
+
+        # Decode flipped action
+        f_marble, f_dir, f_type = env.decode_action(flipped_action)
+
+        # Verify it's within bounds
+        assert 0 <= f_marble < 19, f"Flipped marble {f_marble} out of bounds"
+        assert 0 <= f_dir < 6
+        assert 0 <= f_type < 7
