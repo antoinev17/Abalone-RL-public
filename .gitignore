@@ -42,6 +42,7 @@ wandb/
 logs/
 *.log
 *.tar
+*.pth.tar
 
 # Jupyter
 .ipynb_checkpoints
