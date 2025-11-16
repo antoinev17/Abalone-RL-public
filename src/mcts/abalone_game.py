@@ -49,10 +49,27 @@ class AbaloneGame:
 
         Returns:
             AbaloneBoard: Fresh board in starting position
+
+        Note: For random starting player, use getInitBoardAndPlayer() instead.
         """
         board = AbaloneBoard(size=self.size)
         board.initialize_board()  # Set up initial marble positions
         return board
+
+    def getInitBoardAndPlayer(self):
+        """
+        Return the initial board state with randomized starting player.
+
+        This matches the behavior of AbaloneEnv.reset() for consistency.
+
+        Returns:
+            tuple: (board, starting_player)
+                - board: AbaloneBoard in starting position
+                - starting_player: 1 or 2 (randomly chosen)
+        """
+        board = self.getInitBoard()
+        starting_player = np.random.choice([1, 2])
+        return board, starting_player
 
     def getBoardSize(self):
         """
@@ -83,7 +100,38 @@ class AbaloneGame:
 
         Returns:
             tuple: (next_board, next_player)
+
+        Raises:
+            ValueError: If action is invalid for the current board state
         """
+        # Validate action is in valid range
+        if action < 0 or action >= self.action_size:
+            raise ValueError(
+                f"Action {action} out of range [0, {self.action_size-1}] "
+                f"for board size {self.size}"
+            )
+
+        # Validate action is legal for current player
+        valid_moves = self.getValidMoves(board, player)
+        if not valid_moves[action]:
+            # Decode action for error message
+            front_marble = action // 42
+            remainder = action % 42
+            move_direction = remainder // 7
+            move_type = remainder % 7
+
+            # Get marble counts for context
+            black_count = np.count_nonzero(board._board == 1)
+            white_count = np.count_nonzero(board._board == 2)
+
+            raise ValueError(
+                f"Invalid move attempted!\n"
+                f"  Player: {player}\n"
+                f"  Action: {action} (marble={front_marble}, dir={move_direction}, type={move_type})\n"
+                f"  Board state: B={black_count}, W={white_count}\n"
+                f"  Board hash: {self.stringRepresentation(board)[:32].hex()}"
+            )
+
         # PERFORMANCE: Use fast shallow copy for board state only
         # AbaloneBoard has minimal state - just _board array and caches
         next_board = AbaloneBoard(size=self.size)
@@ -98,8 +146,17 @@ class AbaloneGame:
         move_direction = remainder // 7
         move_type = remainder % 7
 
-        # Execute the move
-        next_board.make_move(front_marble, move_direction, move_type, validate=False)
+        # Execute the move (we already validated, so this should succeed)
+        success = next_board.make_move(front_marble, move_direction, move_type, validate=False)
+
+        # Double-check that move succeeded (should never fail after validation)
+        if not success:
+            raise RuntimeError(
+                f"Move execution failed after validation!\n"
+                f"  This indicates a bug in the move validation or execution logic.\n"
+                f"  Action: {action} (marble={front_marble}, dir={move_direction}, type={move_type})\n"
+                f"  Player: {player}"
+            )
 
         # Switch player
         next_player = 3 - player  # Toggle between 1 and 2

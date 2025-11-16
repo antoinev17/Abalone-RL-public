@@ -134,10 +134,7 @@ class AlphaZeroTrainer:
         """
         Flip action from canonical (player 2 as player 1) space to real board space.
 
-        When board is flipped for player 2:
-        - Position (x, y) becomes (-x, -y)
-        - Direction d becomes (d + 3) % 6 (opposite direction)
-        - Move type stays the same
+        Uses the canonical method from AbaloneBoard.
 
         Args:
             action_idx: Action in canonical space
@@ -147,26 +144,65 @@ class AlphaZeroTrainer:
         """
         from src.environment.board import AbaloneBoard
 
-        # Decode action
-        front_marble = action_idx // 42
-        remainder = action_idx % 42
-        move_direction = remainder // 7
-        move_type = remainder % 7
-
-        # Flip front marble position (180° rotation)
+        # Use the canonical method from AbaloneBoard
         radius = {5: 2, 7: 3, 9: 4}[self.board_size]
-        hex_pos = AbaloneBoard.idx_to_hex(front_marble, radius=radius)
-        flipped_hex = (-hex_pos[0], -hex_pos[1])
-        flipped_front_marble = AbaloneBoard.hex_to_idx(flipped_hex, radius=radius)
+        return AbaloneBoard.flip_action_for_player_2(action_idx, radius=radius)
 
-        # Flip direction (opposite direction)
-        flipped_direction = (move_direction + 3) % 6
+    def _compute_discounted_returns(self, trainExamples, step_rewards, terminal_r, terminal_player, gamma):
+        """
+        Compute returns incorporating step rewards and terminal outcome.
 
-        # Move type stays the same
-        flipped_move_type = move_type
+        V(s_t) = sum(my future marble eliminations) + terminal_outcome
 
-        # Encode flipped action
-        return flipped_front_marble * 42 + flipped_direction * 7 + flipped_move_type
+        No discounting is applied since terminal outcome is not discounted.
+
+        Key design:
+        - Step rewards (marble eliminations) are NOT discounted
+        - Terminal outcome is NOT discounted (every move knows who won)
+        - Only include rewards from the SAME player's future moves (ignore opponent)
+        - Step rewards are bonuses on top of win/loss (they don't replace terminal)
+
+        This ensures:
+        - Early moves aren't blamed for eventual loss (terminal is always ±1 or 0)
+        - Marble eliminations give immediate positive signal
+        - The network learns which positions lead to wins (via terminal outcome)
+        - Consistent value scale (no discounting anywhere)
+
+        Args:
+            trainExamples: List of [state, player, policy, None]
+            step_rewards: List of step rewards (one per move, from that player's perspective)
+            terminal_r: Terminal outcome from terminal_player's perspective
+            terminal_player: Player perspective for terminal outcome
+            gamma: Discount factor (NOT USED - kept for compatibility)
+
+        Returns:
+            List of (state, policy, value) tuples
+        """
+        result = []
+        num_steps = len(trainExamples)
+
+        for i in range(num_steps):
+            state, player, policy, _ = trainExamples[i]
+
+            # Accumulate only THIS player's future step rewards (NO discounting)
+            step_reward_sum = 0.0
+
+            # Add future step rewards: only from same player (ignore opponent)
+            for j in range(i, num_steps):
+                move_j_player = trainExamples[j][1]
+
+                # Only include rewards from same player
+                if move_j_player == player:
+                    reward = step_rewards[j]
+                    step_reward_sum += reward
+
+            # Add terminal outcome (NOT discounted - every move knows who won)
+            terminal_value = terminal_r * ((-1) ** (player != terminal_player))
+            total_value = step_reward_sum + terminal_value
+
+            result.append((state, policy, total_value))
+
+        return result
 
     def executeEpisode(self):
         """
@@ -183,15 +219,22 @@ class AlphaZeroTrainer:
             list: Training examples as [(state, pi, v), ...]
                 - state: Canonical board state (from current player perspective)
                 - pi: MCTS policy (visit count distribution)
-                - v: Game outcome from this state's player perspective
+                - v: Value (outcome + intermediate rewards if enabled)
         """
         trainExamples = []
-        board = self.game.getInitBoard()
-        current_player = 1
+        step_rewards = []  # Track rewards for intermediate reward mode
+
+        # Get initial board with random starting player (matches AbaloneEnv.reset())
+        board, current_player = self.game.getInitBoardAndPlayer()
+
         episode_step = 0
         max_moves = self.args.get('maxMoves', 500)  # Prevent infinite games
 
-        print(f"Starting episode {self.total_episodes + 1}...")
+        # Check if using intermediate rewards
+        use_intermediate_rewards = self.args.get('use_intermediate_rewards', False)
+        reward_discount = self.args.get('reward_discount', 0.99)
+
+        print(f"Starting episode {self.total_episodes + 1} (starting player: {current_player})...")
 
         while episode_step < max_moves:
             episode_step += 1
@@ -223,8 +266,23 @@ class AlphaZeroTrainer:
                 # Flip action from canonical space to real board space
                 action = self._flip_action(action)
 
+            # Calculate step reward if using intermediate rewards
+            step_reward = 0.0
+            if use_intermediate_rewards:
+                # Count opponent marbles before move
+                opponent = 3 - current_player
+                opponent_count_before = np.count_nonzero(board._board == opponent)
+
             # Execute action
             board, current_player = self.game.getNextState(board, current_player, action)
+
+            # Calculate step reward if using intermediate rewards
+            if use_intermediate_rewards:
+                opponent_count_after = np.count_nonzero(board._board == opponent)
+                marbles_eliminated = opponent_count_before - opponent_count_after
+                if marbles_eliminated > 0:
+                    step_reward = 0.15 * marbles_eliminated  # Match env reward
+                step_rewards.append(step_reward)
 
             # Check if game ended
             r = self.game.getGameEnded(board, current_player)
@@ -232,21 +290,30 @@ class AlphaZeroTrainer:
             if r != 0:
                 # Game over - assign values to all examples
                 # Value is from the perspective of the player who made that move
-                result = [
-                    (
-                        x[0],  # canonical board state
-                        x[2],  # MCTS policy
-                        r * ((-1) ** (x[1] != current_player))  # outcome from x[1]'s perspective
+
+                if use_intermediate_rewards:
+                    # Compute discounted returns with step rewards + terminal outcome
+                    result = self._compute_discounted_returns(
+                        trainExamples, step_rewards, r, current_player, reward_discount
                     )
-                    for x in trainExamples
-                ]
+                else:
+                    # Standard AlphaZero: only terminal outcome
+                    result = [
+                        (
+                            x[0],  # canonical board state
+                            x[2],  # MCTS policy
+                            r * ((-1) ** (x[1] != current_player))  # outcome from x[1]'s perspective
+                        )
+                        for x in trainExamples
+                    ]
 
                 # Track statistics
                 self.total_episodes += 1
                 self.total_steps += episode_step
 
                 # Log episode completion
-                winner = 1 if r == 1 else 2
+                # r is from current_player's perspective: r=1 means current_player won
+                winner = current_player if r == 1 else (3 - current_player)
                 print(f"\nEpisode {self.total_episodes} complete:")
                 print(f"  Winner: Player {winner}")
                 print(f"  Length: {episode_step} moves")
@@ -268,14 +335,21 @@ class AlphaZeroTrainer:
                 return result
 
         # Max moves reached - treat as draw (value = 0 for all examples)
-        result = [
-            (
-                x[0],  # canonical board state
-                x[2],  # MCTS policy
-                0      # draw - no winner
+        if use_intermediate_rewards:
+            # Even for draws, include accumulated step rewards
+            result = self._compute_discounted_returns(
+                trainExamples, step_rewards, 0, current_player, reward_discount
             )
-            for x in trainExamples
-        ]
+        else:
+            # Standard AlphaZero: draw = 0
+            result = [
+                (
+                    x[0],  # canonical board state
+                    x[2],  # MCTS policy
+                    0      # draw - no winner
+                )
+                for x in trainExamples
+            ]
 
         # Track statistics
         self.total_episodes += 1
@@ -322,6 +396,10 @@ class AlphaZeroTrainer:
             print(f"Executing {self.args.get('numEps', 100)} episodes of self-play...")
             iterationTrainExamples = deque([], maxlen=self.args.get('maxlenOfQueue', 200000))
 
+            # Track episode outcomes for this iteration
+            iteration_outcomes = {'wins': 0, 'losses': 0, 'draws': 0}
+            iteration_lengths = []
+
             # Use parallel or sequential self-play
             if self.num_workers and self.num_workers > 1:
                 # Parallel self-play
@@ -355,6 +433,18 @@ class AlphaZeroTrainer:
                     # Execute self-play episode
                     episode_examples = self.executeEpisode()
 
+                    # Track episode outcome
+                    if episode_examples:
+                        iteration_lengths.append(len(episode_examples))
+                        # Check the value of the first example (all should have same outcome)
+                        first_value = episode_examples[0][2]
+                        if first_value > 0:
+                            iteration_outcomes['wins'] += 1
+                        elif first_value < 0:
+                            iteration_outcomes['losses'] += 1
+                        else:
+                            iteration_outcomes['draws'] += 1
+
                     # Data augmentation with symmetries (12x data multiplication)
                     # 6 rotations + 6 reflections for hexagonal board
                     for board, pi, v in episode_examples:
@@ -364,6 +454,19 @@ class AlphaZeroTrainer:
                     if (eps + 1) % 10 == 0:
                         print(f"  Episode {eps + 1}/{self.args.get('numEps', 100)} complete "
                               f"({len(iterationTrainExamples)} examples collected)")
+
+            # Print iteration statistics
+            print(f"\nIteration {iteration} self-play statistics:")
+            total_episodes = iteration_outcomes['wins'] + iteration_outcomes['losses'] + iteration_outcomes['draws']
+            if total_episodes > 0:
+                print(f"  Outcomes: {iteration_outcomes['wins']}W / {iteration_outcomes['losses']}L / {iteration_outcomes['draws']}D")
+                print(f"    Wins:   {iteration_outcomes['wins']}/{total_episodes} ({iteration_outcomes['wins']/total_episodes*100:.1f}%)")
+                print(f"    Losses: {iteration_outcomes['losses']}/{total_episodes} ({iteration_outcomes['losses']/total_episodes*100:.1f}%)")
+                print(f"    Draws:  {iteration_outcomes['draws']}/{total_episodes} ({iteration_outcomes['draws']/total_episodes*100:.1f}%)")
+                if iteration_lengths:
+                    print(f"  Episode length: {np.mean(iteration_lengths):.1f} ± {np.std(iteration_lengths):.1f} moves (max: {self.args.get('maxMoves', 500)})")
+                    if iteration_outcomes['draws'] > total_episodes * 0.5:
+                        print(f"  ⚠️  WARNING: >50% draws - consider increasing maxMoves!")
 
             # Add to training history
             self.trainExamplesHistory.append(iterationTrainExamples)
@@ -428,7 +531,7 @@ class AlphaZeroTrainer:
                 prev_mcts, new_mcts, self.args.get('arenaCompare', 40)
             )
 
-            print(f"Arena results: {arena_wins} wins, {arena_losses} losses, {arena_draws} draws")
+            print(f"Arena results (old model): {arena_wins} wins, {arena_losses} losses, {arena_draws} draws")
 
             # Accept new model if it's better
             accept_threshold = self.args.get('updateThreshold', 0.6)
@@ -436,9 +539,11 @@ class AlphaZeroTrainer:
                 print("No decisive games - keeping new model")
                 accept_new = True
             else:
-                win_rate = arena_wins / (arena_wins + arena_losses)
-                print(f"Win rate: {win_rate:.2%}")
-                accept_new = win_rate >= accept_threshold
+                # Calculate new model's win rate (arena_losses = old model losses = new model wins)
+                new_win_rate = arena_losses / (arena_wins + arena_losses)
+                old_win_rate = arena_wins / (arena_wins + arena_losses)
+                print(f"New model win rate: {new_win_rate:.2%} (old model: {old_win_rate:.2%})")
+                accept_new = new_win_rate >= accept_threshold
 
             if accept_new:
                 print("Accepting new model")
@@ -446,7 +551,7 @@ class AlphaZeroTrainer:
                 self.saveCheckpoint(folder=self.checkpoint_folder, filename='best.pth.tar')
             else:
                 print("Rejecting new model - reverting to previous")
-                self.network.load_state_dict(prev_network.state_dict())
+                self.network.load_state_dict(prev_network_cpu.state_dict())
                 self.mcts = prev_mcts
 
             # Log iteration summary
@@ -579,13 +684,21 @@ class AlphaZeroTrainer:
         losses = 0
         draws = 0
 
+        # Store the networks for resetting MCTS trees
+        nnet1 = mcts1.nnet
+        nnet2 = mcts2.nnet
+
         for game_idx in range(num_games):
             print(f"  Starting arena game {game_idx + 1}/{num_games}")
 
-            # Alternate who plays first
+            # Reset MCTS trees for fresh game (prevents tree accumulation slowdown)
+            mcts1 = MCTS(self.game, nnet1, self.args)
+            mcts2 = MCTS(self.game, nnet2, self.args)
+
+            # Alternate which model is player 1 vs player 2
             if game_idx % 2 == 0:
-                # mcts1 plays as player 1
-                winner = self._playGame(mcts1, mcts2)
+                # Old model (mcts1) plays as player 1, new model (mcts2) plays as player 2
+                winner, winner_name = self._playGame(mcts1, mcts2, "old", "new")
                 if winner == 1:
                     wins += 1
                 elif winner == -1:
@@ -593,8 +706,8 @@ class AlphaZeroTrainer:
                 else:
                     draws += 1
             else:
-                # mcts2 plays as player 1
-                winner = self._playGame(mcts2, mcts1)
+                # New model (mcts2) plays as player 1, old model (mcts1) plays as player 2
+                winner, winner_name = self._playGame(mcts2, mcts1, "new", "old")
                 if winner == -1:
                     wins += 1
                 elif winner == 1:
@@ -602,7 +715,10 @@ class AlphaZeroTrainer:
                 else:
                     draws += 1
 
-            print(f"  Arena game {game_idx + 1}/{num_games} complete: {wins}W-{losses}L-{draws}D")
+            if winner_name:
+                print(f"  Arena game {game_idx + 1}/{num_games} complete: {wins}W-{losses}L-{draws}D (winner: {winner_name} model)")
+            else:
+                print(f"  Arena game {game_idx + 1}/{num_games} complete: {wins}W-{losses}L-{draws}D (draw)")
 
             if (game_idx + 1) % 10 == 0:
                 print(f"  Arena game {game_idx + 1}/{num_games}: "
@@ -622,21 +738,29 @@ class AlphaZeroTrainer:
 
         return wins, losses, draws
 
-    def _playGame(self, mcts1, mcts2):
+    def _playGame(self, mcts1, mcts2, mcts1_name="model1", mcts2_name="model2"):
         """
         Play one game between two MCTS instances.
 
         Args:
             mcts1: MCTS for player 1
             mcts2: MCTS for player 2
+            mcts1_name: Name of mcts1 for logging (e.g., "old", "new")
+            mcts2_name: Name of mcts2 for logging (e.g., "new", "old")
 
         Returns:
-            int: Game result from player 1's perspective (1=win, -1=loss, 0=draw)
+            tuple: (result, winner_name)
+                - result: Game result from player 1's perspective (1=win, -1=loss, 0=draw)
+                - winner_name: Name of winning model (None for draw)
         """
-        board = self.game.getInitBoard()
-        current_player = 1
+        # Get initial board with random starting player (matches AbaloneEnv.reset())
+        board, current_player = self.game.getInitBoardAndPlayer()
+
         move_count = 0
-        max_moves = 500  # Prevent infinite games
+        max_moves = self.args.get('maxMoves', 500)  # Align with regular playout duration
+
+        # Log which model is which player and who starts
+        print(f"    Player 1: {mcts1_name} model, Player 2: {mcts2_name} model (starting: player {current_player})")
 
         while move_count < max_moves:
             move_count += 1
@@ -657,19 +781,26 @@ class AlphaZeroTrainer:
             # Select best action (deterministic)
             action = np.argmax(pi)
 
+            # If player 2, flip action from canonical space to real board space
+            if current_player == 2:
+                action = self._flip_action(action)
+
             # Execute action
             board, current_player = self.game.getNextState(board, current_player, action)
 
             # Check if game ended
             r = self.game.getGameEnded(board, current_player)
             if r != 0:
-                print(f"    Arena game finished at move {move_count} (winner: player {1 if r == 1 else 2})")
-                # Return result from player 1's perspective
-                return r * ((-1) ** (current_player != 1))
+                # r is from current_player's perspective: r=1 means current_player won
+                winner_player = current_player if r == 1 else (3 - current_player)
+                winner_name = mcts1_name if winner_player == 1 else mcts2_name
+                print(f"    Arena game finished at move {move_count} (winner: player {winner_player} = {winner_name} model)")
+                # Return result from player 1's perspective and winner name
+                return r * ((-1) ** (current_player != 1)), winner_name
 
         # Max moves reached - draw
         print(f"    Arena game timed out at {max_moves} moves")
-        return 0
+        return 0, None
 
     def saveCheckpoint(self, folder, filename):
         """

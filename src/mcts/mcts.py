@@ -51,6 +51,10 @@ class MCTS:
         self.cpuct = args.get('cpuct', 1.0)
         self.max_depth = args.get('maxDepth', 500)  # Maximum search depth
 
+        # Dirichlet noise for exploration (AlphaGo Zero)
+        self.dirichlet_epsilon = args.get('dirichlet_epsilon', 0.25)
+        self.dirichlet_alpha = args.get('dirichlet_alpha', 0.3)
+
         # MCTS statistics (indexed by state string representation)
         self.Qsa = {}  # Q-values: state_action -> float
         self.Nsa = {}  # Visit counts: state_action -> int
@@ -144,14 +148,26 @@ class MCTS:
         if s not in self.Es:
             self.Es[s] = self.game.getGameEnded(canonicalBoard, 1)
         if self.Es[s] != 0:
-            # Terminal state - return game outcome
-            return -self.Es[s]  # Negate because we return from opponent's perspective
+            # Terminal state - return game outcome from current player's perspective
+            # NOTE: getGameEnded already returns from current player's perspective,
+            # so we DON'T negate here (unlike child nodes in recursion)
+            return self.Es[s]
 
         # Check if this is a leaf node (not yet visited)
         if s not in self.Ps:
             # Leaf node - expand using neural network
             self.Ps[s], v = self._expand(canonicalBoard)
-            return -v  # Negate for current player
+
+            # Cache valid moves (needed for Dirichlet noise)
+            if s not in self.Vs:
+                self.Vs[s] = self.game.getValidMoves(canonicalBoard, 1)
+
+            # Add Dirichlet noise at root for exploration (AlphaGo Zero)
+            if depth == 0 and self.dirichlet_epsilon > 0:
+                self._add_dirichlet_noise(s)
+
+            # Network returns value from current player's perspective, return it directly
+            return v
 
         # Get valid moves
         if s not in self.Vs:
@@ -195,14 +211,16 @@ class MCTS:
         v = self.search(next_board, depth + 1)
 
         # Backpropagate
+        # IMPORTANT: v is from opponent's perspective, so we negate it to get our value
         sa = (s, a)
         if sa in self.Qsa:
             # Update Q-value with running average
-            self.Qsa[sa] = (self.Nsa[sa] * self.Qsa[sa] + v) / (self.Nsa[sa] + 1)
+            # Store -v because Q should be from current player's perspective
+            self.Qsa[sa] = (self.Nsa[sa] * self.Qsa[sa] + (-v)) / (self.Nsa[sa] + 1)
             self.Nsa[sa] += 1
         else:
-            # First visit
-            self.Qsa[sa] = v
+            # First visit - negate v to get value from current player's perspective
+            self.Qsa[sa] = -v
             self.Nsa[sa] = 1
 
         # Update state visit count
@@ -261,7 +279,54 @@ class MCTS:
         if policy_sum > 0:
             policy = policy / policy_sum
         else:
-            # If all moves were masked (shouldn't happen), use uniform
-            policy = valid_moves / np.sum(valid_moves)
+            # If all moves were masked (shouldn't happen), use uniform over valid moves
+            valid_sum = np.sum(valid_moves)
+            if valid_sum > 0:
+                policy = valid_moves / valid_sum
+            else:
+                # No valid moves at all - this is a terminal state that wasn't caught
+                # Return uniform distribution (will be ignored anyway since game should end)
+                policy = np.ones_like(valid_moves) / len(valid_moves)
 
         return policy, value
+
+    def _add_dirichlet_noise(self, s):
+        """
+        Add Dirichlet noise to root node priors for exploration.
+
+        This is the key exploration mechanism from AlphaGo Zero.
+        Only applied at the root of the search tree (during self-play).
+
+        Formula: P'(a) = (1 - ε) * P(a) + ε * η_a
+        where η ~ Dir(α) is Dirichlet noise
+
+        Args:
+            s: State string representation (root state)
+        """
+        # Get valid actions
+        valid_moves = self.Vs.get(s)
+        if valid_moves is None:
+            return  # No valid moves cached yet
+
+        # Count valid actions
+        valid_actions = np.where(valid_moves == 1)[0]
+        num_valid = len(valid_actions)
+
+        if num_valid == 0:
+            return  # No valid actions
+
+        # Generate Dirichlet noise for valid actions
+        noise = np.random.dirichlet([self.dirichlet_alpha] * num_valid)
+
+        # Apply noise to priors: P' = (1-ε)*P + ε*noise
+        priors = self.Ps[s].copy()
+        for i, action in enumerate(valid_actions):
+            priors[action] = (1 - self.dirichlet_epsilon) * priors[action] + \
+                            self.dirichlet_epsilon * noise[i]
+
+        # Renormalize to ensure valid probability distribution
+        prior_sum = np.sum(priors)
+        if prior_sum > 0:
+            priors = priors / prior_sum
+
+        self.Ps[s] = priors

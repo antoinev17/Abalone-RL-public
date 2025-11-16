@@ -235,26 +235,7 @@ class AbaloneEnv(gym.Env):
             action_idx: Action index from player 2's perspective (geometric encoding)
 
         Returns:
-            Flipped action index for actual board execution, or -1 if invalid
+            Flipped action index for actual board execution
         """
-        try:
-            # Decode the geometric action
-            front_marble, move_direction, move_type = self.decode_action(action_idx)
-
-            # Flip the front_marble position through central symmetry using instance data
-            hex_pos = self.board._idx_to_hex[front_marble]
-            flipped_hex = (-hex_pos[0], -hex_pos[1])
-            flipped_front_marble = self.board._hex_to_idx[flipped_hex]
-
-            # Flip the move direction (opposite direction)
-            # Directions: 0=right, 1=top-right, 2=top-left, 3=left, 4=bottom-left, 5=bottom-right
-            flipped_move_direction = (move_direction + 3) % 6
-
-            # move_type stays the same (geometric encoding is symmetric)
-            # SINGLE_MARBLE, INLINE_2, LATERAL_2_RIGHT, LATERAL_2_LEFT, etc.
-            flipped_move_type = move_type  # SINGLE_MARBLE, INLINE_2, INLINE_3
-
-            # Encode the flipped action
-            return self.encode_action(flipped_front_marble, flipped_move_direction, flipped_move_type)
-        except (KeyError, IndexError):
-            return -1
+        # Use the canonical method from AbaloneBoard
+        return AbaloneBoard.flip_action_for_player_2(action_idx, radius=self.board.radius)

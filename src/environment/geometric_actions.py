@@ -33,7 +33,7 @@ def encode_geometric_action(front_marble: int, move_direction: int, move_type: i
         move_type: Type of move [0, 6]
 
     Returns:
-        Encoded action [0, 2561]
+        Encoded action [0, 2561] for normal board
     """
     # Convert to int to avoid numpy overflow issues
     return int(front_marble) * 42 + int(move_direction) * 7 + int(move_type)
@@ -44,7 +44,7 @@ def decode_geometric_action(action: int) -> Tuple[int, int, int]:
     Decode a geometric action into its components.
 
     Args:
-        action: Encoded action [0, 2561]
+        action: Encoded action [0, 2561] for normal board
 
     Returns:
         (front_marble, move_direction, move_type)

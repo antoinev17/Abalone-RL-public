@@ -11,6 +11,57 @@ import numpy as np
 from pathlib import Path
 
 
+def _compute_discounted_returns_worker(trainExamples, step_rewards, terminal_r, terminal_player, gamma):
+    """
+    Compute returns incorporating step rewards and terminal outcome (same logic as trainer).
+
+    V(s_t) = sum(my future marble eliminations) + terminal_outcome
+
+    No discounting is applied since terminal outcome is not discounted.
+
+    Key design:
+    - Step rewards (marble eliminations) are NOT discounted
+    - Terminal outcome is NOT discounted (every move knows who won)
+    - Only include rewards from the SAME player's future moves (ignore opponent)
+    - Step rewards are bonuses on top of win/loss (they don't replace terminal)
+
+    Args:
+        trainExamples: List of [state, player, policy, None]
+        step_rewards: List of step rewards (one per move, from that player's perspective)
+        terminal_r: Terminal outcome
+        terminal_player: Player perspective for terminal outcome
+        gamma: Discount factor (NOT USED - kept for compatibility)
+
+    Returns:
+        List of (state, policy, value) tuples
+    """
+    result = []
+    num_steps = len(trainExamples)
+
+    for i in range(num_steps):
+        state, player, policy, _ = trainExamples[i]
+
+        # Accumulate only THIS player's future step rewards (NO discounting)
+        step_reward_sum = 0.0
+
+        # Add future step rewards: only from same player (ignore opponent)
+        for j in range(i, num_steps):
+            move_j_player = trainExamples[j][1]
+
+            # Only include rewards from same player
+            if move_j_player == player:
+                reward = step_rewards[j]
+                step_reward_sum += reward
+
+        # Add terminal outcome (NOT discounted - every move knows who won)
+        terminal_value = terminal_r * ((-1) ** (player != terminal_player))
+        total_value = step_reward_sum + terminal_value
+
+        result.append((state, policy, total_value))
+
+    return result
+
+
 def self_play_worker(worker_id, model_state_dict, args, num_episodes, result_queue):
     """
     Worker function for parallel self-play.
@@ -30,7 +81,7 @@ def self_play_worker(worker_id, model_state_dict, args, num_episodes, result_que
     try:
         from src.mcts.mcts import MCTS
         from src.mcts.abalone_game import AbaloneGame
-        from src.models.shared_gnn import create_shared_gnn_networks
+        from src.models.scalable_alphazero_gnn import create_scalable_alphazero_networks
         from src.environment.board import AbaloneBoard
 
         print(f"Worker {worker_id}: Starting {num_episodes} episodes (imports successful)")
@@ -46,14 +97,22 @@ def self_play_worker(worker_id, model_state_dict, args, num_episodes, result_que
         return
 
     try:
+        # Get board configuration
+        board_size = args.get('board_size', 9)
+        num_positions = {5: 19, 7: 37, 9: 61}[board_size]
+        action_dim = num_positions * 6 * 7
+        radius = {5: 2, 7: 3, 9: 4}[board_size]
+
         # Create CPU model for this worker
-        print(f"Worker {worker_id}: Creating network...")
-        policy_net, _ = create_shared_gnn_networks(
-            state_dim=(9, 61),
-            action_dim=2562,
+        print(f"Worker {worker_id}: Creating network (board_size={board_size})...")
+        policy_net, _ = create_scalable_alphazero_networks(
+            state_dim=(9, num_positions),
+            action_dim=action_dim,
             hidden_dim=args['hidden_dim'],
             num_layers=args['num_layers'],
-            head_dim=args['head_dim'],
+            dropout=args.get('dropout', 0.3),
+            edge_feature_dim=6,
+            mlp_layers=args.get('mlp_layers', 1),
             device='cpu'
         )
 
@@ -63,8 +122,8 @@ def self_play_worker(worker_id, model_state_dict, args, num_episodes, result_que
         policy_net.eval()
 
         print(f"Worker {worker_id}: Initializing game and MCTS...")
-        game = AbaloneGame()
-        mcts = MCTS(game, policy_net, args)
+        game = AbaloneGame(board_size=board_size)
+        mcts = MCTS(game, policy_net.shared_network, args)
 
         all_examples = []
         print(f"Worker {worker_id}: Ready to start self-play")
@@ -80,12 +139,21 @@ def self_play_worker(worker_id, model_state_dict, args, num_episodes, result_que
         return
 
     try:
+        # Check if using intermediate rewards
+        use_intermediate_rewards = args.get('use_intermediate_rewards', False)
+        reward_discount = args.get('reward_discount', 0.99)
+
         for ep_idx in range(num_episodes):
+            # Reset MCTS tree for new episode
+            mcts = MCTS(game, policy_net.shared_network, args)
+
             # Execute one episode
             print(f"Worker {worker_id}: Starting episode {ep_idx+1}/{num_episodes}")
             trainExamples = []
-            board = game.getInitBoard()
-            current_player = 1
+            step_rewards = []  # Track rewards for intermediate reward mode
+
+            # Get initial board with random starting player
+            board, current_player = game.getInitBoardAndPlayer()
             episode_step = 0
             max_moves = args.get('maxMoves', 500)
 
@@ -95,45 +163,69 @@ def self_play_worker(worker_id, model_state_dict, args, num_episodes, result_que
                 if episode_step % 50 == 0:
                     print(f"Worker {worker_id}: Episode {ep_idx+1}, move {episode_step}/{max_moves}")
 
+                # Get canonical form
                 canonical_board = game.getCanonicalForm(board, current_player)
                 temp = int(episode_step < args.get('tempThreshold', 15))
                 pi = mcts.getActionProb(canonical_board, temp=temp)
 
-            trainExamples.append([canonical_board, current_player, pi, None])
+                # Store training example (MUST be inside loop!)
+                trainExamples.append([canonical_board, current_player, pi, None])
 
-            action = np.random.choice(len(pi), p=pi)
+                # Sample action
+                action = np.random.choice(len(pi), p=pi)
 
-            # Flip action for player 2
-            if current_player == 2:
-                front_marble = action // 42
-                remainder = action % 42
-                move_direction = remainder // 7
-                move_type = remainder % 7
+                # Calculate step reward if using intermediate rewards
+                step_reward = 0.0
+                if use_intermediate_rewards:
+                    # Count opponent marbles before move
+                    opponent = 3 - current_player
+                    opponent_count_before = np.count_nonzero(board._board == opponent)
 
-                hex_pos = AbaloneBoard.idx_to_hex(front_marble)
-                flipped_hex = (-hex_pos[0], -hex_pos[1])
-                flipped_front_marble = AbaloneBoard.hex_to_idx(flipped_hex)
-                flipped_direction = (move_direction + 3) % 6
+                # Flip action for player 2 using the same logic as trainer
+                if current_player == 2:
+                    action = AbaloneBoard.flip_action_for_player_2(action, radius=radius)
 
-                action = flipped_front_marble * 42 + flipped_direction * 7 + move_type
+                # Execute action
+                board, current_player = game.getNextState(board, current_player, action)
 
-            board, current_player = game.getNextState(board, current_player, action)
-            r = game.getGameEnded(board, current_player)
+                # Calculate step reward if using intermediate rewards
+                if use_intermediate_rewards:
+                    opponent_count_after = np.count_nonzero(board._board == opponent)
+                    marbles_eliminated = opponent_count_before - opponent_count_after
+                    if marbles_eliminated > 0:
+                        step_reward = 0.15 * marbles_eliminated  # Match env reward
+                    step_rewards.append(step_reward)
 
-            if r != 0:
-                # Game ended
-                result = [
-                    (x[0], x[2], r * ((-1) ** (x[1] != current_player)))
-                    for x in trainExamples
-                ]
-                all_examples.extend(result)
-                print(f"Worker {worker_id}: Episode {ep_idx+1}/{num_episodes} complete "
-                      f"({'Player ' + str(1 if r == 1 else 2) + ' won'}, {episode_step} moves)")
-                break
+                # Check if game ended
+                r = game.getGameEnded(board, current_player)
 
-            if r == 0:
-                # Timeout
-                result = [(x[0], x[2], 0) for x in trainExamples]
+                if r != 0:
+                    # Game ended - assign values to all examples
+                    if use_intermediate_rewards:
+                        # Compute discounted returns
+                        result = _compute_discounted_returns_worker(
+                            trainExamples, step_rewards, r, current_player, reward_discount
+                        )
+                    else:
+                        # Standard AlphaZero: only terminal outcome
+                        result = [
+                            (x[0], x[2], r * ((-1) ** (x[1] != current_player)))
+                            for x in trainExamples
+                        ]
+                    all_examples.extend(result)
+                    # r is from current_player's perspective: r=1 means current_player won
+                    winner = current_player if r == 1 else (3 - current_player)
+                    print(f"Worker {worker_id}: Episode {ep_idx+1}/{num_episodes} complete "
+                          f"(Player {winner} won, {episode_step} moves)")
+                    break
+            else:
+                # Max moves reached - timeout
+                if use_intermediate_rewards:
+                    result = _compute_discounted_returns_worker(
+                        trainExamples, step_rewards, 0, current_player, reward_discount
+                    )
+                else:
+                    result = [(x[0], x[2], 0) for x in trainExamples]
                 all_examples.extend(result)
                 print(f"Worker {worker_id}: Episode {ep_idx+1}/{num_episodes} timeout ({episode_step} moves)")
 

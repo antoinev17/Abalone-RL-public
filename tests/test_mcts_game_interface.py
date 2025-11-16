@@ -177,6 +177,78 @@ def test_symmetries():
     print("✓ All symmetries have correct format")
 
 
+def test_invalid_move_validation():
+    """Test that getNextState raises errors for invalid moves."""
+    print("\n5. Testing Invalid Move Validation...")
+
+    # Test with standard board
+    game = AbaloneGame(board_size=9)
+    board = game.getInitBoard()
+
+    # Test 1: Action out of range (too high)
+    try:
+        game.getNextState(board, 1, 10000)
+        assert False, "Should raise ValueError for out-of-range action"
+    except ValueError as e:
+        print(f"  ✓ Out-of-range action raises ValueError: {str(e)[:60]}...")
+
+    # Test 2: Negative action
+    try:
+        game.getNextState(board, 1, -1)
+        assert False, "Should raise ValueError for negative action"
+    except ValueError as e:
+        print(f"  ✓ Negative action raises ValueError: {str(e)[:60]}...")
+
+    # Test 3: Invalid action (not in valid moves)
+    valid_moves = game.getValidMoves(board, 1)
+    invalid_actions = np.where(valid_moves == 0)[0]
+
+    if len(invalid_actions) > 0:
+        try:
+            game.getNextState(board, 1, invalid_actions[0])
+            assert False, "Should raise ValueError for invalid action"
+        except ValueError as e:
+            assert "Invalid move attempted" in str(e)
+            print(f"  ✓ Invalid action raises ValueError with context")
+
+    # Test 4: Valid action should succeed
+    valid_actions = np.where(valid_moves == 1)[0]
+    if len(valid_actions) > 0:
+        new_board, new_player = game.getNextState(board, 1, valid_actions[0])
+        assert new_player == 2, "Player should switch after valid move"
+        print(f"  ✓ Valid action executes successfully")
+
+    print("✓ Invalid move validation tests passed")
+
+
+def test_invalid_move_validation_small_board():
+    """Test validation on small board (size 5)."""
+    print("\n6. Testing Invalid Move Validation on Small Board...")
+
+    game = AbaloneGame(board_size=5)
+    board = game.getInitBoard()
+
+    # Test action out of range for small board (798 actions)
+    try:
+        game.getNextState(board, 1, 798)
+        assert False, "Should raise ValueError for action >= action_size"
+    except ValueError as e:
+        assert "out of range" in str(e)
+        assert "798" in str(e) or "797" in str(e)
+        print(f"  ✓ Small board respects action_size limit")
+
+    # Test valid action
+    valid_moves = game.getValidMoves(board, 1)
+    valid_actions = np.where(valid_moves == 1)[0]
+    assert len(valid_actions) > 0, "Should have valid moves on initial board"
+
+    new_board, new_player = game.getNextState(board, 1, valid_actions[0])
+    assert new_player == 2, "Player should switch"
+    print(f"  ✓ Valid moves work correctly on small board")
+
+    print("✓ Small board validation tests passed")
+
+
 def run_all_tests():
     """Run all tests."""
     print("="*60)
@@ -192,6 +264,8 @@ def run_all_tests():
         test_canonical_form()
         test_string_representation()
         test_symmetries()
+        test_invalid_move_validation()
+        test_invalid_move_validation_small_board()
 
         print("\n" + "="*60)
         print("✓ ALL TESTS PASSED")

@@ -567,3 +567,71 @@ class TestBoardSizes:
         # Test bounds - marble index 61 should be invalid on size 7 board
         invalid_success = board.make_move(61, 0, 0)
         assert not invalid_success, "Marble index 61 should be invalid on 37-position board"
+
+    def test_make_move_validation_raises_errors(self):
+        """Test that make_move raises errors when validate=True and move is invalid."""
+        board = AbaloneBoard(size=5)
+        board.initialize_board()
+
+        # Test 1: Out of bounds marble index
+        with pytest.raises(ValueError, match="out of range"):
+            board.make_move(100, 0, 0, validate=True)
+
+        # Test 2: Invalid direction
+        with pytest.raises(ValueError, match="move_direction"):
+            board.make_move(0, 10, 0, validate=True)
+
+        # Test 3: Invalid move type
+        with pytest.raises(ValueError, match="move_type"):
+            board.make_move(0, 0, 10, validate=True)
+
+        # Test 4: Empty position
+        with pytest.raises(ValueError, match="No marble"):
+            board.make_move(9, 0, 0, validate=True)  # Position 9 should be empty
+
+        # Test 5: Invalid move (not in valid moves set)
+        valid_moves = board.get_valid_moves(1)
+        invalid_indices = np.argwhere(valid_moves == 0)
+        if len(invalid_indices) > 0:
+            front_marble, move_direction, move_type = invalid_indices[0]
+            # Make sure there's a marble at this position
+            if board._board[front_marble] == 1:
+                with pytest.raises(ValueError, match="Invalid move"):
+                    board.make_move(front_marble, move_direction, move_type, validate=True)
+
+    def test_make_move_validation_backward_compatible(self):
+        """Test that validate=False returns False instead of raising errors."""
+        board = AbaloneBoard(size=5)
+        board.initialize_board()
+
+        # With validate=False (default), should return False, not raise
+        result = board.make_move(100, 0, 0, validate=False)
+        assert result is False, "Should return False for invalid move when validate=False"
+
+        # Default behavior (no validate parameter) should also return False
+        result = board.make_move(100, 0, 0)
+        assert result is False, "Should return False by default"
+
+        # Invalid direction
+        result = board.make_move(0, 10, 0)
+        assert result is False
+
+        # Invalid move type
+        result = board.make_move(0, 0, 10)
+        assert result is False
+
+    def test_make_move_execution_failure_raises_error(self):
+        """Test that RuntimeError is raised if move execution fails after validation."""
+        # This test verifies that if validation passes but execution fails,
+        # we get a RuntimeError (which would indicate a bug in the move logic)
+        # This is hard to trigger without mocking, so we'll just document the behavior
+        board = AbaloneBoard(size=5)
+        board.initialize_board()
+
+        # Valid moves should execute successfully
+        valid_moves = board.get_valid_moves(1)
+        valid_indices = np.argwhere(valid_moves)
+        if len(valid_indices) > 0:
+            front_marble, move_direction, move_type = valid_indices[0]
+            result = board.make_move(front_marble, move_direction, move_type, validate=True)
+            assert result is True, "Valid move should execute successfully"

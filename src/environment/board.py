@@ -510,29 +510,60 @@ class AbaloneBoard:
                 4: 3-marble inline
                 5: 3-marble lateral right
                 6: 3-marble lateral left
-            validate: If True, check if move is legal (slower). Default False for MCTS performance.
+            validate: If True, check if move is legal and raise error if not. Default False for MCTS performance.
 
         Returns:
-            True if move was successful, False otherwise
+            True if move was successful, False otherwise (only when validate=False)
+
+        Raises:
+            ValueError: If validate=True and the move is invalid
         """
         # Bounds check (fast, prevents crashes)
         if front_marble < 0 or front_marble >= self.num_positions:
+            if validate:
+                raise ValueError(
+                    f"front_marble {front_marble} out of range [0, {self.num_positions-1}] "
+                    f"for board size {self.size}"
+                )
             return False
+
         if move_direction < 0 or move_direction >= 6:
+            if validate:
+                raise ValueError(f"move_direction {move_direction} out of range [0, 5]")
             return False
+
         if move_type < 0 or move_type >= 7:
+            if validate:
+                raise ValueError(f"move_type {move_type} out of range [0, 6]")
             return False
 
         # Get the current player from the front marble
         player = self._board[front_marble]
         if player == 0:
+            if validate:
+                raise ValueError(
+                    f"No marble at position {front_marble} to move "
+                    f"(board[{front_marble}] = {player})"
+                )
             return False
 
         # Full validation - check THIS specific move only
         if validate:
             valid_moves = self.get_valid_moves(player)
             if not valid_moves[front_marble, move_direction, move_type]:
-                return False
+                # Get marble counts for context
+                black_count = np.count_nonzero(self._board == 1)
+                white_count = np.count_nonzero(self._board == 2)
+
+                raise ValueError(
+                    f"Invalid move for player {player}!\n"
+                    f"  Front marble: {front_marble}\n"
+                    f"  Direction: {move_direction}\n"
+                    f"  Move type: {move_type}\n"
+                    f"  Board state: B={black_count}, W={white_count}\n"
+                    f"  This move is not in the valid moves set."
+                )
+
 
         # Execute the move using JIT-compiled geometric implementation
         success = _make_move_geometric_jit(
@@ -546,6 +577,16 @@ class AbaloneBoard:
 
         if success:
             self._move_cache.clear()
+        elif validate:
+            # Move validation passed but execution failed - this indicates a bug
+            raise RuntimeError(
+                f"Move execution failed after validation passed!\n"
+                f"  This indicates a bug in the move execution logic.\n"
+                f"  Player: {player}\n"
+                f"  Front marble: {front_marble}\n"
+                f"  Direction: {move_direction}\n"
+                f"  Move type: {move_type}"
+            )
 
         return success
 
@@ -693,3 +734,42 @@ class AbaloneBoard:
         if radius not in cls._static_cache:
             cls._initialize_static_data(radius)
         return cls._static_cache[radius]['hex_to_idx'][hex_pos]
+
+    @classmethod
+    def flip_action_for_player_2(cls, action_idx: int, radius: int = 4) -> int:
+        """
+        Flip action from player 2's canonical perspective to real board space.
+
+        When board is flipped for player 2:
+        - Position (x, y) becomes (-x, -y)
+        - Direction d becomes (d + 3) % 6 (opposite direction)
+        - Move type stays the same
+
+        This is the canonical method used by both AbaloneEnv and AlphaZeroTrainer.
+
+        Args:
+            action_idx: Action in canonical space (geometric encoding)
+            radius: Board radius (2 for size 5, 3 for size 7, 4 for size 9)
+
+        Returns:
+            Action in real board space
+        """
+        # Decode action: action = front_marble * 42 + move_direction * 7 + move_type
+        front_marble = action_idx // 42
+        remainder = action_idx % 42
+        move_direction = remainder // 7
+        move_type = remainder % 7
+
+        # Flip front marble position (180° rotation)
+        hex_pos = cls.idx_to_hex(front_marble, radius=radius)
+        flipped_hex = (-hex_pos[0], -hex_pos[1])
+        flipped_front_marble = cls.hex_to_idx(flipped_hex, radius=radius)
+
+        # Flip direction (opposite direction)
+        flipped_direction = (move_direction + 3) % 6
+
+        # Move type stays the same (geometric encoding is symmetric)
+        flipped_move_type = move_type
+
+        # Encode flipped action
+        return flipped_front_marble * 42 + flipped_direction * 7 + flipped_move_type
