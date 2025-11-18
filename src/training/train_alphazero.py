@@ -16,6 +16,8 @@ Run with different board size:
 
 import argparse
 import torch
+import numpy as np
+import random
 import os
 import sys
 from pathlib import Path
@@ -23,6 +25,19 @@ from pathlib import Path
 # Add project root to Python path
 project_root = Path(__file__).resolve().parent.parent.parent
 sys.path.insert(0, str(project_root))
+
+
+def set_seed(seed):
+    """Set random seed for reproducibility."""
+    if seed is not None:
+        torch.manual_seed(seed)
+        torch.cuda.manual_seed_all(seed)
+        np.random.seed(seed)
+        random.seed(seed)
+        # For deterministic behavior (may slow down training)
+        torch.backends.cudnn.deterministic = True
+        torch.backends.cudnn.benchmark = False
+        print(f"Random seed set to: {seed}")
 
 from src.training.alphazero_trainer import AlphaZeroTrainer
 from src.models.scalable_alphazero_gnn import create_scalable_alphazero_networks
@@ -58,7 +73,9 @@ def train_alphazero(
     # Intermediate rewards
     use_intermediate_rewards=False,
     reward_discount=0.99,
+    skip_draws=False,
     num_workers=None,
+    seed=None,
 ):
     """
     Train AlphaZero agent for Abalone.
@@ -88,7 +105,11 @@ def train_alphazero(
         dirichlet_epsilon: Dirichlet noise weight for exploration
         dirichlet_alpha: Dirichlet noise concentration parameter
         num_workers: Number of parallel workers for self-play
+        seed: Random seed for reproducibility (None = random)
     """
+    # Set random seed for reproducibility
+    set_seed(seed)
+
     print("="*60)
     print("AlphaZero Training for Abalone")
     print("="*60)
@@ -216,6 +237,10 @@ def train_alphazero(
         # Intermediate rewards
         'use_intermediate_rewards': use_intermediate_rewards,
         'reward_discount': reward_discount,
+        'skip_draws': skip_draws,
+
+        # Reproducibility
+        'seed': seed,
 
         # Arena
         'arenaCompare': arena_compare,
@@ -342,6 +367,12 @@ if __name__ == "__main__":
                        help='Use intermediate rewards (marble eliminations) in addition to terminal outcome')
     parser.add_argument('--reward_discount', type=float, default=0.99,
                        help='Discount factor for intermediate rewards (default: 0.99)')
+    parser.add_argument('--skip_draws', action='store_true',
+                       help='Skip draw games - do not include them in training data')
+
+    # Reproducibility
+    parser.add_argument('--seed', type=int, default=None,
+                       help='Random seed for reproducibility (default: None = random)')
 
     # Training parameters
     parser.add_argument('--lr', type=float, default=0.001,
@@ -409,5 +440,7 @@ if __name__ == "__main__":
         dirichlet_alpha=args.dirichlet_alpha,
         use_intermediate_rewards=args.use_intermediate_rewards,
         reward_discount=args.reward_discount,
+        skip_draws=args.skip_draws,
         num_workers=args.workers,
+        seed=args.seed,
     )

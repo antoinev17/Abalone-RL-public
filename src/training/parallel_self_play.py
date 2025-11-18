@@ -79,12 +79,26 @@ def self_play_worker(worker_id, model_state_dict, args, num_episodes, result_que
     sys.path.insert(0, str(project_root))
 
     try:
+        import random
+
+        # Limit PyTorch threads to avoid contention between workers
+        torch.set_num_threads(1)
+
         from src.mcts.mcts import MCTS
         from src.mcts.abalone_game import AbaloneGame
         from src.models.scalable_alphazero_gnn import create_scalable_alphazero_networks
         from src.environment.board import AbaloneBoard
 
-        print(f"Worker {worker_id}: Starting {num_episodes} episodes (imports successful)")
+        # Set worker-specific seed for reproducibility
+        base_seed = args.get('seed', None)
+        if base_seed is not None:
+            worker_seed = base_seed + worker_id
+            torch.manual_seed(worker_seed)
+            np.random.seed(worker_seed)
+            random.seed(worker_seed)
+            print(f"Worker {worker_id}: Starting {num_episodes} episodes (seed={worker_seed})")
+        else:
+            print(f"Worker {worker_id}: Starting {num_episodes} episodes")
     except Exception as e:
         print(f"Worker {worker_id}: Failed to import modules: {e}")
         traceback.print_exc()
@@ -126,6 +140,7 @@ def self_play_worker(worker_id, model_state_dict, args, num_episodes, result_que
         mcts = MCTS(game, policy_net.shared_network, args)
 
         all_examples = []
+        outcomes = {'p1_wins': 0, 'p2_wins': 0, 'draws': 0}
         print(f"Worker {worker_id}: Ready to start self-play")
     except Exception as e:
         print(f"Worker {worker_id}: Failed during setup: {e}")
@@ -143,8 +158,13 @@ def self_play_worker(worker_id, model_state_dict, args, num_episodes, result_que
         use_intermediate_rewards = args.get('use_intermediate_rewards', False)
         reward_discount = args.get('reward_discount', 0.99)
 
+        import gc
         for ep_idx in range(num_episodes):
             # Reset MCTS tree for new episode
+            # Clear previous MCTS to free memory
+            if ep_idx > 0:
+                del mcts
+                gc.collect()  # Force garbage collection
             mcts = MCTS(game, policy_net.shared_network, args)
 
             # Execute one episode
@@ -160,7 +180,8 @@ def self_play_worker(worker_id, model_state_dict, args, num_episodes, result_que
             while episode_step < max_moves:
                 episode_step += 1
 
-                if episode_step % 50 == 0:
+                # Reduce print frequency to avoid I/O contention
+                if episode_step % 100 == 0:
                     print(f"Worker {worker_id}: Episode {ep_idx+1}, move {episode_step}/{max_moves}")
 
                 # Get canonical form
@@ -215,19 +236,32 @@ def self_play_worker(worker_id, model_state_dict, args, num_episodes, result_que
                     all_examples.extend(result)
                     # r is from current_player's perspective: r=1 means current_player won
                     winner = current_player if r == 1 else (3 - current_player)
+                    # Track outcome - check if starting player won
+                    # trainExamples[0][1] is the starting player
+                    starting_player = trainExamples[0][1]
+                    if winner == starting_player:
+                        outcomes['p1_wins'] += 1
+                    else:
+                        outcomes['p2_wins'] += 1
                     print(f"Worker {worker_id}: Episode {ep_idx+1}/{num_episodes} complete "
                           f"(Player {winner} won, {episode_step} moves)")
                     break
             else:
-                # Max moves reached - timeout
-                if use_intermediate_rewards:
-                    result = _compute_discounted_returns_worker(
-                        trainExamples, step_rewards, 0, current_player, reward_discount
-                    )
+                # Max moves reached - timeout (draw)
+                outcomes['draws'] += 1
+                skip_draws = args.get('skip_draws', False)
+                if skip_draws:
+                    print(f"Worker {worker_id}: Episode {ep_idx+1}/{num_episodes} timeout ({episode_step} moves) - SKIPPING")
+                    # Don't add any examples from draws
                 else:
-                    result = [(x[0], x[2], 0) for x in trainExamples]
-                all_examples.extend(result)
-                print(f"Worker {worker_id}: Episode {ep_idx+1}/{num_episodes} timeout ({episode_step} moves)")
+                    if use_intermediate_rewards:
+                        result = _compute_discounted_returns_worker(
+                            trainExamples, step_rewards, 0, current_player, reward_discount
+                        )
+                    else:
+                        result = [(x[0], x[2], 0) for x in trainExamples]
+                    all_examples.extend(result)
+                    print(f"Worker {worker_id}: Episode {ep_idx+1}/{num_episodes} timeout ({episode_step} moves)")
 
     except Exception as e:
         print(f"Worker {worker_id}: Error during self-play: {e}")
@@ -245,7 +279,8 @@ def self_play_worker(worker_id, model_state_dict, args, num_episodes, result_que
     result_queue.put({
         'worker_id': worker_id,
         'examples': all_examples,
-        'num_episodes': num_episodes
+        'num_episodes': num_episodes,
+        'outcomes': outcomes
     })
 
     print(f"Worker {worker_id}: Finished successfully")
@@ -265,9 +300,16 @@ def parallel_self_play(network, args, num_episodes, num_workers=4):
         List of training examples
     """
     import time
+    import os
+
+    # Check CPU count
+    cpu_count = os.cpu_count() or 1
 
     print(f"\n{'='*60}")
     print(f"Parallel Self-Play: {num_workers} workers, {num_episodes} episodes")
+    print(f"Available CPUs: {cpu_count}")
+    if num_workers > cpu_count:
+        print(f"WARNING: More workers ({num_workers}) than CPUs ({cpu_count}) - expect slowdown!")
     print(f"{'='*60}")
 
     # Move network to CPU and get state dict for sharing
@@ -309,6 +351,7 @@ def parallel_self_play(network, args, num_episodes, num_workers=4):
     # Collect results with progress tracking
     print(f"\nCollecting results...")
     all_examples = []
+    all_outcomes = {'p1_wins': 0, 'p2_wins': 0, 'draws': 0}
     completed_workers = 0
     errors = []
 
@@ -318,6 +361,10 @@ def parallel_self_play(network, args, num_episodes, num_workers=4):
             result = result_queue.get(timeout=1800)
             completed_workers += 1
             all_examples.extend(result['examples'])
+            # Aggregate outcomes
+            if 'outcomes' in result:
+                for key in all_outcomes:
+                    all_outcomes[key] += result['outcomes'].get(key, 0)
             elapsed = time.time() - start_time
 
             if 'error' in result:
@@ -365,4 +412,4 @@ def parallel_self_play(network, args, num_episodes, num_workers=4):
     if not all_examples:
         raise RuntimeError("No training examples were collected from parallel self-play!")
 
-    return all_examples
+    return all_examples, all_outcomes

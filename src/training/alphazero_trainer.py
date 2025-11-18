@@ -106,8 +106,9 @@ class AlphaZeroTrainer:
             mlp_layers=args.get('mlp_layers', 1),
             device='cpu'
         )
-        # Copy weights
+        # Copy weights and set to eval mode for inference
         self.mcts_network.shared_network.load_state_dict(network.shared_network.state_dict())
+        self.mcts_network.eval()  # Important: disable dropout and use eval mode for MCTS
 
         # MCTS with CPU network (for sequential execution)
         # Pass shared_network since MCTS needs both policy and value
@@ -334,7 +335,37 @@ class AlphaZeroTrainer:
 
                 return result
 
-        # Max moves reached - treat as draw (value = 0 for all examples)
+        # Max moves reached - treat as draw
+        # Track statistics
+        self.total_episodes += 1
+        self.total_steps += episode_step
+
+        # Log timeout
+        print(f"\nEpisode {self.total_episodes} timed out (max moves reached):")
+        print(f"  Length: {episode_step} moves")
+        print(f"  Final board state:")
+        print(board)
+        print(f"  Black marbles: {np.count_nonzero(board._board == 1)}")
+        print(f"  White marbles: {np.count_nonzero(board._board == 2)}")
+
+        # Check if we should skip draws
+        skip_draws = self.args.get('skip_draws', False)
+        if skip_draws:
+            print("  >>> SKIPPING DRAW - no training examples returned")
+            print()
+            if self.use_wandb:
+                wandb.log({
+                    "selfplay/episode_length": episode_step,
+                    "selfplay/winner": 0,  # Draw
+                    "selfplay/timeout": 1,
+                    "selfplay/draw_skipped": 1,
+                    "selfplay/total_episodes": self.total_episodes,
+                    "selfplay/avg_episode_length": self.total_steps / self.total_episodes,
+                })
+            return []  # Return empty list - no training data from draws
+
+        # Include draw examples
+        print()
         if use_intermediate_rewards:
             # Even for draws, include accumulated step rewards
             result = self._compute_discounted_returns(
@@ -350,19 +381,6 @@ class AlphaZeroTrainer:
                 )
                 for x in trainExamples
             ]
-
-        # Track statistics
-        self.total_episodes += 1
-        self.total_steps += episode_step
-
-        # Log timeout
-        print(f"\nEpisode {self.total_episodes} timed out (max moves reached):")
-        print(f"  Length: {episode_step} moves")
-        print(f"  Final board state:")
-        print(board)
-        print(f"  Black marbles: {np.count_nonzero(board._board == 1)}")
-        print(f"  White marbles: {np.count_nonzero(board._board == 2)}")
-        print()
 
         if self.use_wandb:
             wandb.log({
@@ -397,7 +415,8 @@ class AlphaZeroTrainer:
             iterationTrainExamples = deque([], maxlen=self.args.get('maxlenOfQueue', 200000))
 
             # Track episode outcomes for this iteration
-            iteration_outcomes = {'wins': 0, 'losses': 0, 'draws': 0}
+            # For self-play, track by starting player outcome
+            iteration_outcomes = {'p1_wins': 0, 'p2_wins': 0, 'draws': 0}
             iteration_lengths = []
 
             # Use parallel or sequential self-play
@@ -409,13 +428,18 @@ class AlphaZeroTrainer:
                 self.mcts_network.shared_network.load_state_dict(
                     self.network.shared_network.state_dict()
                 )
+                self.mcts_network.eval()  # Ensure eval mode for inference
 
-                episode_examples_all = parallel_self_play(
+                episode_examples_all, parallel_outcomes = parallel_self_play(
                     self.mcts_network,
                     self.args,
                     self.args.get('numEps', 100),
                     self.num_workers
                 )
+
+                # Update iteration outcomes from parallel results
+                iteration_outcomes = parallel_outcomes
+                iteration_lengths.append(len(episode_examples_all) // self.args.get('numEps', 100))
 
                 # Data augmentation with symmetries
                 for board, pi, v in episode_examples_all:
@@ -436,14 +460,19 @@ class AlphaZeroTrainer:
                     # Track episode outcome
                     if episode_examples:
                         iteration_lengths.append(len(episode_examples))
-                        # Check the value of the first example (all should have same outcome)
+                        # Check the value of the first example to determine outcome
+                        # first_value > 0 means the starting player won
+                        # first_value < 0 means the starting player lost
                         first_value = episode_examples[0][2]
                         if first_value > 0:
-                            iteration_outcomes['wins'] += 1
+                            iteration_outcomes['p1_wins'] += 1  # Starting player won
                         elif first_value < 0:
-                            iteration_outcomes['losses'] += 1
+                            iteration_outcomes['p2_wins'] += 1  # Non-starting player won
                         else:
                             iteration_outcomes['draws'] += 1
+                    else:
+                        # Empty examples = skipped draw
+                        iteration_outcomes['draws'] += 1
 
                     # Data augmentation with symmetries (12x data multiplication)
                     # 6 rotations + 6 reflections for hexagonal board
@@ -457,16 +486,17 @@ class AlphaZeroTrainer:
 
             # Print iteration statistics
             print(f"\nIteration {iteration} self-play statistics:")
-            total_episodes = iteration_outcomes['wins'] + iteration_outcomes['losses'] + iteration_outcomes['draws']
+            total_episodes = iteration_outcomes['p1_wins'] + iteration_outcomes['p2_wins'] + iteration_outcomes['draws']
+            decisive = iteration_outcomes['p1_wins'] + iteration_outcomes['p2_wins']
             if total_episodes > 0:
-                print(f"  Outcomes: {iteration_outcomes['wins']}W / {iteration_outcomes['losses']}L / {iteration_outcomes['draws']}D")
-                print(f"    Wins:   {iteration_outcomes['wins']}/{total_episodes} ({iteration_outcomes['wins']/total_episodes*100:.1f}%)")
-                print(f"    Losses: {iteration_outcomes['losses']}/{total_episodes} ({iteration_outcomes['losses']/total_episodes*100:.1f}%)")
-                print(f"    Draws:  {iteration_outcomes['draws']}/{total_episodes} ({iteration_outcomes['draws']/total_episodes*100:.1f}%)")
+                print(f"  Outcomes: {decisive} decisive / {iteration_outcomes['draws']} draws")
+                print(f"    Starting player wins: {iteration_outcomes['p1_wins']}/{total_episodes} ({iteration_outcomes['p1_wins']/total_episodes*100:.1f}%)")
+                print(f"    Non-starting wins:    {iteration_outcomes['p2_wins']}/{total_episodes} ({iteration_outcomes['p2_wins']/total_episodes*100:.1f}%)")
+                print(f"    Draws:                {iteration_outcomes['draws']}/{total_episodes} ({iteration_outcomes['draws']/total_episodes*100:.1f}%)")
                 if iteration_lengths:
                     print(f"  Episode length: {np.mean(iteration_lengths):.1f} ± {np.std(iteration_lengths):.1f} moves (max: {self.args.get('maxMoves', 500)})")
                     if iteration_outcomes['draws'] > total_episodes * 0.5:
-                        print(f"  ⚠️  WARNING: >50% draws - consider increasing maxMoves!")
+                        print(f"  WARNING: >50% draws - consider increasing maxMoves!")
 
             # Add to training history
             self.trainExamplesHistory.append(iterationTrainExamples)
@@ -632,7 +662,11 @@ class AlphaZeroTrainer:
                 out_pi, out_v = self.network.shared_network(graph_input, return_value=True)
 
                 # Compute losses
-                pi_loss = F.cross_entropy(out_pi, target_pis)
+                # Note: out_pi is already a probability distribution (softmax applied in network)
+                # So we use KL divergence instead of cross_entropy (which expects logits)
+                # KL(target || pred) = sum(target * log(target/pred))
+                # We minimize cross-entropy: -sum(target * log(pred)) which is equivalent
+                pi_loss = -torch.sum(target_pis * torch.log(out_pi + 1e-8), dim=1).mean()
                 v_loss = F.mse_loss(out_v, target_vs)
                 total_loss_batch = pi_loss + v_loss
 
@@ -667,6 +701,7 @@ class AlphaZeroTrainer:
         self.mcts_network.shared_network.load_state_dict(
             self.network.shared_network.state_dict()
         )
+        self.mcts_network.eval()  # Ensure eval mode after weight sync
 
     def arena(self, mcts1, mcts2, num_games):
         """
@@ -840,7 +875,7 @@ class AlphaZeroTrainer:
             return False
 
         print(f"Loading checkpoint from {filepath}")
-        checkpoint = torch.load(filepath, map_location='cpu')
+        checkpoint = torch.load(filepath, map_location='cpu', weights_only=False)
 
         # Load shared network weights (compatible with PPO checkpoints)
         if 'shared_network_state_dict' in checkpoint:
