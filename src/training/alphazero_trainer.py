@@ -412,7 +412,7 @@ class AlphaZeroTrainer:
 
             # Self-play to generate training data
             print(f"Executing {self.args.get('numEps', 100)} episodes of self-play...")
-            iterationTrainExamples = deque([], maxlen=self.args.get('maxlenOfQueue', 200000))
+            iterationTrainExamples = []
 
             # Track episode outcomes for this iteration
             # For self-play, track by starting player outcome
@@ -512,7 +512,14 @@ class AlphaZeroTrainer:
             for e in self.trainExamplesHistory:
                 trainExamples.extend(e)
 
-            print(f"\nTraining on {len(trainExamples)} examples...")
+            # Sample if we have more examples than max training samples
+            max_train_samples = self.args.get('max_train_samples', None)
+            if max_train_samples and len(trainExamples) > max_train_samples:
+                indices = np.random.choice(len(trainExamples), size=max_train_samples, replace=False)
+                trainExamples = [trainExamples[i] for i in indices]
+                print(f"\nSampled {max_train_samples} from {len(self.trainExamplesHistory)} iterations of history...")
+            else:
+                print(f"\nTraining on {len(trainExamples)} examples...")
 
             # Save current network for comparison
             self.saveCheckpoint(folder=self.checkpoint_folder, filename='temp.pth.tar')
@@ -668,7 +675,13 @@ class AlphaZeroTrainer:
                 # We minimize cross-entropy: -sum(target * log(pred)) which is equivalent
                 pi_loss = -torch.sum(target_pis * torch.log(out_pi + 1e-8), dim=1).mean()
                 v_loss = F.mse_loss(out_v, target_vs)
-                total_loss_batch = pi_loss + v_loss
+
+                # Entropy regularization to prevent policy collapse
+                # Encourages exploration by penalizing low-entropy (overconfident) policies
+                entropy_coef = self.args.get('entropy_coef', 0.01)
+                entropy = -torch.sum(out_pi * torch.log(out_pi + 1e-8), dim=1).mean()
+
+                total_loss_batch = pi_loss + v_loss - entropy_coef * entropy
 
                 # Backward pass
                 self.optimizer.zero_grad()

@@ -52,12 +52,13 @@ def train_alphazero(
     temp_threshold=15,
     update_threshold=0.6,
     arena_compare=40,
-    max_queue_length=200000,
     num_iters_history=20,
+    max_train_samples=None,
     max_moves=500,
     lr=0.001,
     batch_size=64,
     epochs=10,
+    entropy_coef=0.01,
     checkpoint_dir='checkpoints_alphazero',
     load_checkpoint=None,
     use_wandb=False,
@@ -133,6 +134,7 @@ def train_alphazero(
     print(f"  MCTS simulations per move: {num_sims}")
     print(f"  Arena comparison games: {arena_compare}")
     print(f"  Max moves per game: {max_moves}")
+    print(f"  Max train samples: {max_train_samples if max_train_samples else 'All'}")
     print(f"  Parallel workers: {num_workers if num_workers else 'Sequential'}")
     print(f"  Wandb logging: {use_wandb}")
 
@@ -225,8 +227,8 @@ def train_alphazero(
         'numEps': num_eps,
         'tempThreshold': temp_threshold,
         'updateThreshold': update_threshold,
-        'maxlenOfQueue': max_queue_length,
         'numItersForTrainExamplesHistory': num_iters_history,
+        'max_train_samples': max_train_samples,
 
         # MCTS
         'numMCTSSims': num_sims,
@@ -249,6 +251,7 @@ def train_alphazero(
         'lr': lr,
         'batch_size': batch_size,
         'epochs': epochs,
+        'entropy_coef': entropy_coef,
 
         # Network architecture
         'hidden_dim': hidden_dim,
@@ -375,18 +378,20 @@ if __name__ == "__main__":
                        help='Random seed for reproducibility (default: None = random)')
 
     # Training parameters
-    parser.add_argument('--lr', type=float, default=0.001,
-                       help='Learning rate (default: 0.001)')
-    parser.add_argument('--batch_size', type=int, default=32,
-                       help='Training batch size (default: 32)')
-    parser.add_argument('--epochs', type=int, default=10,
-                       help='Training epochs per iteration (default: 10)')
+    parser.add_argument('--lr', type=float, default=0.01,
+                       help='Learning rate (default: 0.01)')
+    parser.add_argument('--batch_size', type=int, default=256,
+                       help='Training batch size (default: 256)')
+    parser.add_argument('--epochs', type=int, default=5,
+                       help='Training epochs per iteration (default: 5)')
+    parser.add_argument('--entropy_coef', type=float, default=0.01,
+                       help='Entropy regularization coefficient (default: 0.01)')
 
     # Buffer parameters
-    parser.add_argument('--max_queue_length', type=int, default=200000,
-                       help='Maximum training examples in buffer (default: 200000)')
     parser.add_argument('--num_iters_history', type=int, default=20,
                        help='Number of iterations of examples to keep (default: 20)')
+    parser.add_argument('--max_train_samples', type=int, default=32768,
+                       help='Max samples per training iteration (default: 32768)')
 
     # GNN architecture
     parser.add_argument('--hidden_dim', type=int, default=256,
@@ -422,12 +427,13 @@ if __name__ == "__main__":
         temp_threshold=args.temp_threshold,
         update_threshold=args.update_threshold,
         arena_compare=args.arena_compare,
-        max_queue_length=args.max_queue_length,
         num_iters_history=args.num_iters_history,
+        max_train_samples=args.max_train_samples,
         max_moves=args.max_moves,
         lr=args.lr,
         batch_size=args.batch_size,
         epochs=args.epochs,
+        entropy_coef=args.entropy_coef,
         checkpoint_dir=args.checkpoint_dir,
         load_checkpoint=args.load_checkpoint,
         use_wandb=args.wandb,

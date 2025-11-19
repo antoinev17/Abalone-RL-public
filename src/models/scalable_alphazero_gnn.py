@@ -209,38 +209,31 @@ class ScalableAlphaZeroGNN(nn.Module):
         # For each graph in batch, compute factorized policy
         actions_per_node = 42  # 6 directions × 7 pushes
 
-        batch_policy = []
-        for b in range(batch_size):
-            mask = (batch == b)
-            num_nodes_in_graph = mask.sum().item()
+        # Compute nodes per graph efficiently without GPU→CPU sync
+        # All graphs in batch have same structure (same board size)
+        nodes_per_graph = x.shape[0] // batch_size
+        num_board_nodes = nodes_per_graph - 1  # Exclude global node
 
-            # Get this graph's nodes (exclude global node which is last)
-            # num_nodes_in_graph = total nodes (board positions + 1 global)
-            # Actual board positions = num_nodes_in_graph - 1 (dynamic for different board sizes)
-            num_board_nodes = num_nodes_in_graph - 1
+        # Reshape tensors for batch processing
+        # node_selection_logits: [total_nodes] -> [batch_size, nodes_per_graph]
+        # node_action_logits: [total_nodes, 42] -> [batch_size, nodes_per_graph, 42]
+        node_sel_reshaped = node_selection_logits.view(batch_size, nodes_per_graph)
+        node_act_reshaped = node_action_logits.view(batch_size, nodes_per_graph, 42)
 
-            # Node selection: apply softmax over valid board nodes only (not out-of-bounds)
-            b_node_sel_logits = node_selection_logits[mask][:num_board_nodes]  # [num_board_nodes]
-            b_node_sel_probs = F.softmax(b_node_sel_logits, dim=0)  # [num_board_nodes]
+        # Exclude global node (last node in each graph)
+        node_sel_board = node_sel_reshaped[:, :num_board_nodes]  # [batch_size, num_board_nodes]
+        node_act_board = node_act_reshaped[:, :num_board_nodes, :]  # [batch_size, num_board_nodes, 42]
 
-            # Action per node: apply softmax over 42 actions for each node
-            b_node_act_logits = node_action_logits[mask][:num_board_nodes]  # [num_board_nodes, 42]
-            b_node_act_probs = F.softmax(b_node_act_logits, dim=1)  # [num_board_nodes, 42]
+        # Apply softmax
+        node_sel_probs = F.softmax(node_sel_board, dim=1)  # [batch_size, num_board_nodes]
+        node_act_probs = F.softmax(node_act_board, dim=2)  # [batch_size, num_board_nodes, 42]
 
-            # Combine: P(action) = P(node) × P(action|node)
-            # Shape: [num_board_nodes, 1] × [num_board_nodes, 42] = [num_board_nodes, 42]
-            b_node_sel_expanded = b_node_sel_probs.unsqueeze(-1).expand(-1, actions_per_node)
-            combined_probs = b_node_sel_expanded * b_node_act_probs  # [num_board_nodes, 42]
+        # Combine: P(action) = P(node) × P(action|node)
+        # [batch_size, num_board_nodes, 1] × [batch_size, num_board_nodes, 42]
+        combined_probs = node_sel_probs.unsqueeze(-1) * node_act_probs  # [batch_size, num_board_nodes, 42]
 
-            # Flatten to get policy over all actions
-            # Total actions = num_board_nodes × 42
-            flat_policy = combined_probs.reshape(-1)  # [num_board_nodes * 42]
-
-            batch_policy.append(flat_policy)
-
-        # Stack policies: [batch_size, num_board_nodes * 42]
-        # Output dimension varies with board size - that's the whole point of scalability!
-        policy = torch.stack(batch_policy, dim=0)
+        # Flatten to get policy: [batch_size, num_board_nodes * 42]
+        policy = combined_probs.reshape(batch_size, -1)
 
         # Apply valid action masking if provided
         # Note: masking happens after factorization, so invalid actions get zero probability
