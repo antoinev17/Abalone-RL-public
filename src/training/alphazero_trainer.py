@@ -122,10 +122,11 @@ class AlphaZeroTrainer:
         self.checkpoint_folder = args.get('checkpoint', './checkpoints')
         os.makedirs(self.checkpoint_folder, exist_ok=True)
 
-        # Optimizer
+        # Optimizer with L2 regularization (AlphaZero uses c=1e-4)
         self.optimizer = torch.optim.Adam(
             self.network.parameters(),
-            lr=args.get('lr', 0.001)
+            lr=args.get('lr', 0.001),
+            weight_decay=args.get('weight_decay', 1e-4)  # AlphaZero default
         )
 
         # Statistics tracking

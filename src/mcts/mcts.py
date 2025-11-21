@@ -232,6 +232,9 @@ class MCTS:
         """
         Expand a leaf node by querying the neural network.
 
+        Following AlphaGo Zero: applies a random symmetry transformation before
+        network evaluation to average over different orientations and add diversity.
+
         Args:
             canonicalBoard: Board from current player's perspective
 
@@ -242,9 +245,26 @@ class MCTS:
         """
         import torch
         from src.models.graph_builder import AbaloneGraphBuilder
+        from src.environment.symmetry_geometric import GeometricSymmetry
 
-        # Get board state
-        state = canonicalBoard.get_state(fast_mode=True)
+        # Get board state (raw board array for symmetry transformation)
+        board_array = canonicalBoard._board.copy()
+
+        # Apply random symmetry transformation (AlphaGo Zero approach)
+        # Symmetry ID: 0-5 = rotations, 6-11 = reflection + rotation
+        if not hasattr(self, '_symmetry'):
+            self._symmetry = GeometricSymmetry(board_size=canonicalBoard.size)
+
+        symmetry_id = np.random.randint(0, 12)
+
+        # Transform board array (we use dummy action 0, only care about board transformation)
+        transformed_board_array, _ = self._symmetry.apply_symmetry(board_array, 0, symmetry_id)
+
+        # Convert transformed board to state format for network
+        from src.environment.board import AbaloneBoard
+        transformed_board = AbaloneBoard(size=canonicalBoard.size)
+        transformed_board._board = transformed_board_array
+        transformed_state = transformed_board.get_state(fast_mode=True)
 
         # Convert to graph format for GNN with global node
         # Create graph builder if not cached
@@ -252,7 +272,7 @@ class MCTS:
             self._graph_builder = AbaloneGraphBuilder(board_size=canonicalBoard.size)
 
         # Use global node format for ScalableAlphaZero
-        graph_data = self._graph_builder.state_to_graph_with_global_node(state)
+        graph_data = self._graph_builder.state_to_graph_with_global_node(transformed_state)
 
         # Convert numpy arrays to tensors
         graph_input = {
@@ -270,25 +290,55 @@ class MCTS:
             policy = policy.cpu().numpy()[0]  # Remove batch dimension
             value = value.cpu().numpy()[0][0]  # Remove batch and singleton dimensions
 
+        # Transform policy back to original orientation
+        # For each action in transformed space, map it back to original space
+        # Inverse symmetry:
+        #   - Rotation k → Rotation (6-k) mod 6
+        #   - Reflection + Rotation k → Reflection is self-inverse, so inverse is the same
+        if symmetry_id < 6:
+            # Pure rotation k → inverse is rotation (6-k) mod 6
+            inverse_symmetry_id = (6 - symmetry_id) % 6
+        else:
+            # Reflection + rotation k → reflection is self-inverse
+            # So inverse of (reflect then rotate k) is (rotate -k then reflect)
+            # Which is the same as the original symmetry
+            inverse_symmetry_id = symmetry_id
+
+        # Use pre-computed action transformation table for fast vectorized lookup
+        action_transform = self._symmetry.action_tables[inverse_symmetry_id]
+
+        # Vectorized transformation: for each transformed action, map to original action
+        # Find non-zero policy entries
+        nonzero_mask = policy > 0
+        transformed_actions = np.where(nonzero_mask)[0]
+
+        # Map to original actions
+        original_actions = action_transform[transformed_actions]
+
+        # Build original policy (only for valid mappings)
+        original_policy = np.zeros_like(policy)
+        valid_mappings = original_actions != -1
+        original_policy[original_actions[valid_mappings]] = policy[transformed_actions[valid_mappings]]
+
         # Mask invalid moves
         valid_moves = self.game.getValidMoves(canonicalBoard, 1)
-        policy = policy * valid_moves  # Zero out invalid moves
+        original_policy = original_policy * valid_moves  # Zero out invalid moves
 
         # Renormalize
-        policy_sum = np.sum(policy)
+        policy_sum = np.sum(original_policy)
         if policy_sum > 0:
-            policy = policy / policy_sum
+            original_policy = original_policy / policy_sum
         else:
             # If all moves were masked (shouldn't happen), use uniform over valid moves
             valid_sum = np.sum(valid_moves)
             if valid_sum > 0:
-                policy = valid_moves / valid_sum
+                original_policy = valid_moves / valid_sum
             else:
                 # No valid moves at all - this is a terminal state that wasn't caught
                 # Return uniform distribution (will be ignored anyway since game should end)
-                policy = np.ones_like(valid_moves) / len(valid_moves)
+                original_policy = np.ones_like(valid_moves) / len(valid_moves)
 
-        return policy, value
+        return original_policy, value
 
     def _add_dirichlet_noise(self, s):
         """

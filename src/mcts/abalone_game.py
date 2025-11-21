@@ -233,14 +233,14 @@ class AbaloneGame:
             AbaloneBoard: Board from current player's perspective
         """
         if player == 1:
-            # Black's turn - return as is
-            return board
+            # Black's turn - return copy for consistency
+            canonical_board = AbaloneBoard(size=self.size)
+            canonical_board._board = board._board.copy()
+            return canonical_board
         else:
-            # PERFORMANCE: Fast shallow copy instead of deepcopy
             # White's turn - flip board so White appears as "Black"
             flipped_board = AbaloneBoard(size=self.size)
             flipped_board._board = board.flip_board_for_player_2()
-            # Don't copy caches - they'll be regenerated if needed
             return flipped_board
 
     def stringRepresentation(self, board):

@@ -342,7 +342,7 @@ if __name__ == "__main__":
                        help='Board size (5=small, 7=medium, 9=standard) (default: 5)')
 
     # Training loop parameters
-    parser.add_argument('--num_iters', type=int, default=100,
+    parser.add_argument('--num_iters', type=int, default=20,
                        help='Number of training iterations (default: 100)')
     parser.add_argument('--num_eps', type=int, default=24,
                        help='Number of self-play episodes per iteration (default: 10)')

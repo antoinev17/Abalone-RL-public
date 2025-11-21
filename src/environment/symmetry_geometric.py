@@ -79,6 +79,31 @@ class GeometricSymmetry:
             else:
                 self.reflection_table[flat_idx] = -1
 
+        # Build action transformation tables for all 12 symmetries
+        # Pre-computing these dramatically speeds up MCTS (avoid decode/transform/encode per action)
+        # Format: action_tables[symmetry_id] = numpy array mapping action -> transformed_action
+        num_positions = len(self.board._hex_to_idx)
+        num_actions = num_positions * 6 * 7  # positions * directions * move_types
+
+        self.action_tables = []
+        for sym_id in range(12):
+            # Use numpy array for O(1) lookup
+            action_table = np.full(num_actions, -1, dtype=np.int16)
+
+            # Transform each action
+            for action in range(num_actions):
+                try:
+                    # Use apply_symmetry with dummy state (action transformation is state-independent)
+                    # Actually, we need a valid state for apply_symmetry to work
+                    dummy_state = np.zeros(num_positions, dtype=np.int8)
+                    _, transformed_action = self.apply_symmetry(dummy_state, action, sym_id)
+                    action_table[action] = transformed_action
+                except:
+                    # Invalid action, leave as -1
+                    pass
+
+            self.action_tables.append(action_table)
+
     def rotate_board_state(self, board_state: np.ndarray, rotation: int) -> np.ndarray:
         """
         Rotate board state by rotation * 60°.
