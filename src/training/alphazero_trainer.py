@@ -16,6 +16,7 @@ from collections import deque
 import pickle
 import os
 import time
+import gc
 
 from src.mcts.mcts import MCTS
 from src.mcts.abalone_game import AbaloneGame
@@ -299,11 +300,17 @@ class AlphaZeroTrainer:
                     )
                 else:
                     # Standard AlphaZero: only terminal outcome
+                    # r is from current_player's perspective (who just moved and ended the game)
+                    # We need to assign values from the perspective of the player who made EACH move
+
+                    # Determine who actually won in absolute terms
+                    winner = current_player if r == 1 else (3 - current_player)
+
                     result = [
                         (
                             x[0],  # canonical board state
                             x[2],  # MCTS policy
-                            r * ((-1) ** (x[1] != current_player))  # outcome from x[1]'s perspective
+                            1.0 if x[1] == winner else -1.0  # +1 if this player won, -1 if lost
                         )
                         for x in trainExamples
                     ]
@@ -372,12 +379,13 @@ class AlphaZeroTrainer:
                 trainExamples, step_rewards, 0, current_player, reward_discount
             )
         else:
-            # Standard AlphaZero: draw = 0
+            # Standard AlphaZero: draw = draw_penalty (default 0)
+            draw_value = self.args.get('draw_penalty', 0.0)
             result = [
                 (
                     x[0],  # canonical board state
                     x[2],  # MCTS policy
-                    0      # draw - no winner
+                    draw_value  # draw - use penalty value
                 )
                 for x in trainExamples
             ]
@@ -442,9 +450,12 @@ class AlphaZeroTrainer:
                 iteration_lengths.append(len(episode_examples_all) // self.args.get('numEps', 100))
 
                 # Data augmentation with symmetries
+                # MEMORY OPTIMIZATION: Store lightweight state arrays instead of full board objects
                 for board, pi, v in episode_examples_all:
                     for sym_board, sym_pi in self.game.getSymmetries(board, pi):
-                        iterationTrainExamples.append((sym_board, sym_pi, v))
+                        # Convert board to lightweight numpy array
+                        state_array = sym_board.get_state(fast_mode=True)
+                        iterationTrainExamples.append((state_array, sym_pi, v))
 
                 print(f"  Parallel self-play complete ({len(iterationTrainExamples)} examples collected)")
 
@@ -476,9 +487,12 @@ class AlphaZeroTrainer:
 
                     # Data augmentation with symmetries (12x data multiplication)
                     # 6 rotations + 6 reflections for hexagonal board
+                    # MEMORY OPTIMIZATION: Store lightweight state arrays instead of full board objects
                     for board, pi, v in episode_examples:
                         for sym_board, sym_pi in self.game.getSymmetries(board, pi):
-                            iterationTrainExamples.append((sym_board, sym_pi, v))
+                            # Convert board to lightweight numpy array
+                            state_array = sym_board.get_state(fast_mode=True)
+                            iterationTrainExamples.append((state_array, sym_pi, v))
 
                     if (eps + 1) % 10 == 0:
                         print(f"  Episode {eps + 1}/{self.args.get('numEps', 100)} complete "
@@ -506,6 +520,8 @@ class AlphaZeroTrainer:
                 print(f"Removing oldest training examples (keeping last "
                       f"{self.args.get('numItersForTrainExamplesHistory', 20)} iterations)")
                 self.trainExamplesHistory.pop(0)
+                # MEMORY OPTIMIZATION: Force garbage collection after removing old data
+                gc.collect()
 
             # Flatten all examples from history
             trainExamples = []
@@ -545,6 +561,14 @@ class AlphaZeroTrainer:
 
             # Train network on examples
             self.train(trainExamples)
+
+            # MEMORY OPTIMIZATION: Save count before deleting, then clear the flattened list
+            # Note: trainExamplesHistory is preserved for next iteration
+            num_train_examples = len(trainExamples)
+            del trainExamples
+            gc.collect()
+            if torch.cuda.is_available():
+                torch.cuda.empty_cache()
 
             # New network on CPU for arena
             new_network_cpu, _ = create_scalable_alphazero_networks(
@@ -591,13 +615,19 @@ class AlphaZeroTrainer:
                 self.network.load_state_dict(prev_network_cpu.state_dict())
                 self.mcts = prev_mcts
 
+            # MEMORY OPTIMIZATION: Explicitly delete network copies and clear cache
+            del prev_network_cpu, new_network_cpu, prev_mcts, new_mcts
+            gc.collect()
+            if torch.cuda.is_available():
+                torch.cuda.empty_cache()
+
             # Log iteration summary
             if self.use_wandb:
                 total_decisive = arena_wins + arena_losses
                 final_win_rate = arena_wins / total_decisive if total_decisive > 0 else 0.5
                 wandb.log({
                     "iteration/number": iteration,
-                    "iteration/training_examples": len(trainExamples),
+                    "iteration/training_examples": num_train_examples,
                     "iteration/examples_this_iter": len(iterationTrainExamples),
                     "iteration/arena_wins": arena_wins,
                     "iteration/arena_losses": arena_losses,
@@ -611,8 +641,8 @@ class AlphaZeroTrainer:
         Train neural network on examples.
 
         Args:
-            examples: List of (board, pi, v) tuples
-                - board: AbaloneBoard instance
+            examples: List of (state_array, pi, v) tuples
+                - state_array: Numpy array of board state [9, num_positions]
                 - pi: Target policy (MCTS visit counts)
                 - v: Target value (game outcome)
         """
@@ -639,17 +669,14 @@ class AlphaZeroTrainer:
                 batch = examples[batch_idx:batch_idx + batch_size]
 
                 # Convert batch to tensors
-                boards, target_pis, target_vs = zip(*batch)
+                # MEMORY OPTIMIZATION: examples now store state arrays, not board objects
+                state_arrays, target_pis, target_vs = zip(*batch)
 
                 # Build batched graph input
                 graph_builder = AbaloneGraphBuilder(board_size=self.board_size)
-                states = []
-                for board in boards:
-                    state = board.get_state(fast_mode=True)
-                    states.append(state)
 
                 # Use graph_builder's batch method for proper PyG batching with global node
-                states_array = np.array(states)  # Shape: [batch_size, 9, num_positions]
+                states_array = np.array(state_arrays)  # Shape: [batch_size, 9, num_positions]
                 graph_data = graph_builder.batch_state_to_graph_with_global_node(states_array)
 
                 # graph_data is already a dict with correct keys
@@ -693,6 +720,13 @@ class AlphaZeroTrainer:
                 total_pi_loss += pi_loss.item()
                 total_v_loss += v_loss.item()
                 num_batches += 1
+
+                # MEMORY OPTIMIZATION: Clear batch data to free memory
+                del graph_data, graph_input, target_pis, target_vs, out_pi, out_v, total_loss_batch
+                if batch_idx % 10 == 0:  # Periodic cleanup
+                    gc.collect()
+                    if torch.cuda.is_available():
+                        torch.cuda.empty_cache()
 
             # Print and log epoch stats
             if num_batches > 0:

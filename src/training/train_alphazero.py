@@ -75,6 +75,7 @@ def train_alphazero(
     use_intermediate_rewards=False,
     reward_discount=0.99,
     skip_draws=False,
+    draw_penalty=0.0,
     num_workers=None,
     seed=None,
 ):
@@ -240,6 +241,7 @@ def train_alphazero(
         'use_intermediate_rewards': use_intermediate_rewards,
         'reward_discount': reward_discount,
         'skip_draws': skip_draws,
+        'draw_penalty': draw_penalty,
 
         # Reproducibility
         'seed': seed,
@@ -342,14 +344,14 @@ if __name__ == "__main__":
     # Training loop parameters
     parser.add_argument('--num_iters', type=int, default=100,
                        help='Number of training iterations (default: 100)')
-    parser.add_argument('--num_eps', type=int, default=12,
+    parser.add_argument('--num_eps', type=int, default=24,
                        help='Number of self-play episodes per iteration (default: 10)')
     parser.add_argument('--num_sims', type=int, default=50,
                        help='Number of MCTS simulations per move (default: 50)')
     parser.add_argument('--arena_compare', type=int, default=5,
                        help='Number of arena games for model comparison (default: 5)')
-    parser.add_argument('--max_moves', type=int, default=250,
-                       help='Maximum moves per game (prevent infinite games) (default: 250)')
+    parser.add_argument('--max_moves', type=int, default=200,
+                       help='Maximum moves per game (prevent infinite games) (default: 200)')
 
     # MCTS hyperparameters
     parser.add_argument('--cpuct', type=float, default=1.0,
@@ -362,8 +364,8 @@ if __name__ == "__main__":
     # Exploration with Dirichlet noise
     parser.add_argument('--dirichlet_epsilon', type=float, default=0.25,
                        help='Dirichlet noise weight for exploration (0=no noise, 0.25=AlphaGo Zero default)')
-    parser.add_argument('--dirichlet_alpha', type=float, default=0.3,
-                       help='Dirichlet noise concentration parameter (default: 0.3)')
+    parser.add_argument('--dirichlet_alpha', type=float, default=0.5,
+                       help='Dirichlet noise concentration parameter (default: 0.4)')
 
     # Intermediate rewards
     parser.add_argument('--use_intermediate_rewards', action='store_true',
@@ -372,6 +374,8 @@ if __name__ == "__main__":
                        help='Discount factor for intermediate rewards (default: 0.99)')
     parser.add_argument('--skip_draws', action='store_true',
                        help='Skip draw games - do not include them in training data')
+    parser.add_argument('--draw_penalty', type=float, default=0.0,
+                       help='Penalty for draw/timeout games (e.g., -0.3 means draws get value -0.3 instead of 0)')
 
     # Reproducibility
     parser.add_argument('--seed', type=int, default=None,
@@ -387,9 +391,9 @@ if __name__ == "__main__":
     parser.add_argument('--entropy_coef', type=float, default=0.01,
                        help='Entropy regularization coefficient (default: 0.01)')
 
-    # Buffer parameters
-    parser.add_argument('--num_iters_history', type=int, default=20,
-                       help='Number of iterations of examples to keep (default: 20)')
+    # Buffer parameters (MEMORY OPTIMIZED - reduce data storage)
+    parser.add_argument('--num_iters_history', type=int, default=10,
+                       help='Number of iterations of examples to keep (default: 10)')
     parser.add_argument('--max_train_samples', type=int, default=32768,
                        help='Max samples per training iteration (default: 32768)')
 
@@ -447,6 +451,7 @@ if __name__ == "__main__":
         use_intermediate_rewards=args.use_intermediate_rewards,
         reward_discount=args.reward_discount,
         skip_draws=args.skip_draws,
+        draw_penalty=args.draw_penalty,
         num_workers=args.workers,
         seed=args.seed,
     )
