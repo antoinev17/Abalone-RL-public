@@ -145,6 +145,95 @@ class TestPolicyTransformation:
                 f"Symmetry {sym_id}: policy not recovered correctly"
 
 
+class TestCanonicalForm:
+    """Test canonical form uses color swap instead of rotation."""
+
+    def test_player1_canonical_unchanged(self):
+        """Test that player 1 canonical form keeps same positions."""
+        from mcts.abalone_game import AbaloneGame
+
+        game = AbaloneGame(board_size=5)
+        board = game.getInitBoard()
+        canonical = game.getCanonicalForm(board, 1)
+
+        # Should have same marble counts
+        assert np.count_nonzero(board._board == 1) == np.count_nonzero(canonical._board == 1)
+        assert np.count_nonzero(board._board == 2) == np.count_nonzero(canonical._board == 2)
+
+        # Should have marbles at same positions (but be a copy)
+        assert np.array_equal(board._board, canonical._board)
+        assert id(board) != id(canonical)
+
+    def test_player2_canonical_swaps_colors(self):
+        """Test that player 2 canonical form swaps colors without rotation."""
+        from mcts.abalone_game import AbaloneGame
+
+        game = AbaloneGame(board_size=5)
+        board = game.getInitBoard()
+        canonical = game.getCanonicalForm(board, 2)
+
+        # Find positions of original marbles
+        black_positions = np.where(board._board == 1)[0]
+        white_positions = np.where(board._board == 2)[0]
+
+        # In canonical form, black should become white (at same positions)
+        for pos in black_positions:
+            assert canonical._board[pos] == 2, \
+                f"Position {pos}: original black should be white in P2 canonical"
+
+        # In canonical form, white should become black (at same positions)
+        for pos in white_positions:
+            assert canonical._board[pos] == 1, \
+                f"Position {pos}: original white should be black in P2 canonical"
+
+    def test_no_rotation_in_canonical(self):
+        """Test that canonical form does NOT rotate the board."""
+        from mcts.abalone_game import AbaloneGame
+
+        game = AbaloneGame(board_size=5)
+        board = game.getInitBoard()
+
+        # Get a specific black marble position
+        black_pos = np.where(board._board == 1)[0][0]
+
+        # Player 2 canonical should have a marble at SAME position (color swapped)
+        canonical_p2 = game.getCanonicalForm(board, 2)
+
+        # Should NOT be empty (which would indicate rotation)
+        assert canonical_p2._board[black_pos] != 0, \
+            "Canonical form should not rotate - position should still have a marble"
+
+        # Should be white (color swapped)
+        assert canonical_p2._board[black_pos] == 2, \
+            "Original black marble should be white at same position"
+
+    def test_actions_valid_in_both_spaces(self):
+        """Test that actions from canonical space are valid in original space."""
+        from mcts.abalone_game import AbaloneGame
+
+        game = AbaloneGame(board_size=5)
+        board = game.getInitBoard()
+
+        # Get valid moves for Player 2 in original space
+        valid_original = game.getValidMoves(board, 2)
+
+        # Get valid moves for Player 2 in canonical space
+        canonical_p2 = game.getCanonicalForm(board, 2)
+        valid_canonical = game.getValidMoves(canonical_p2, 1)  # Always player 1 in canonical
+
+        # They should be IDENTICAL (no action transformation needed)
+        assert np.array_equal(valid_original, valid_canonical), \
+            "Valid actions should be identical in both spaces with color-swap canonical"
+
+        # Pick a valid action from canonical space
+        valid_actions = np.where(valid_canonical)[0]
+        test_action = valid_actions[0]
+
+        # This action should be directly executable on the original board
+        assert valid_original[test_action] == 1, \
+            f"Action {test_action} valid in canonical should also be valid in original"
+
+
 class TestMCTSIntegration:
     """Test MCTS integration with symmetries."""
 

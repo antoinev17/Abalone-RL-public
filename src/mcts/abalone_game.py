@@ -223,7 +223,10 @@ class AbaloneGame:
         Return board from current player's perspective.
 
         For AlphaZero, the network always sees the board as if it's playing
-        as "Player 1". When it's Player 2's turn, we flip the board.
+        as "Player 1". When it's Player 2's turn, we swap colors (not rotate).
+
+        Combined with random symmetries in MCTS, this provides full diversity
+        without the rigid 180° rotation that caused mirror-play issues.
 
         Args:
             board: AbaloneBoard instance
@@ -238,10 +241,11 @@ class AbaloneGame:
             canonical_board._board = board._board.copy()
             return canonical_board
         else:
-            # White's turn - flip board so White appears as "Black"
-            flipped_board = AbaloneBoard(size=self.size)
-            flipped_board._board = board.flip_board_for_player_2()
-            return flipped_board
+            # White's turn - swap colors so White appears as "Black"
+            # Random symmetries in MCTS provide orientation diversity
+            canonical_board = AbaloneBoard(size=self.size)
+            canonical_board._board = board.swap_colors()
+            return canonical_board
 
     def stringRepresentation(self, board):
         """

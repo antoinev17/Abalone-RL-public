@@ -19,6 +19,8 @@ Performance optimizations:
 import numpy as np
 from typing import Tuple
 
+from src.environment.board import AbaloneBoard
+
 
 class MCTS:
     """
@@ -129,17 +131,42 @@ class MCTS:
         4. Recursively search the resulting state
         5. Backpropagate the value
 
+        CANONICAL FORM AND VALUE SIGNS:
+        ---------------------------------
+        The canonicalBoard is ALWAYS from the Player 1's perspective.
+        - When Black plays: canonicalBoard shows Black=1, White=2
+        - When White plays: canonicalBoard shows White=1, Black=2 (colors swapped)
+
+        VALUE NEGATION LOGIC:
+        - Network is trained where +1 = Player 1 wins, -1 = Player 1 loses
+        - When we recurse to opponent's turn, we get value from OPPONENT's perspective
+        - We NEGATE this value because opponent's win is our loss (zero-sum game)
+        - Example trace:
+            1. Black plays excellent move -> White gets terrible position
+            2. White's canonical board (colors swapped) shows terrible position for "Player 1" (White)
+            3. Network evaluates White's canonical: v ≈ -1 (losing for White)
+            4. We negate: -(-1) = +1 (Black benefits from White's loss)
+
+        This is why we:
+        - Always pass player=1 to getNextState (line 210): canonical assumes Player 1
+        - Negate v during backpropagation (lines 222, 226): convert opponent value to ours
+        - Return -v at the end (line 232): parent needs value from ITS opponent's perspective
+
         Args:
-            canonicalBoard: Board from current player's perspective
+            canonicalBoard: Board from Player 1's perspective
             depth: Current recursion depth (for preventing infinite loops)
 
         Returns:
-            float: Value of this state from current player's perspective [-1, 1]
+            float: Value of this state from Player 1's perspective [-1, 1]
+                   +1 = Player 1 wins, -1 = Player 1, loses, 0 = draw
         """
         # Prevent infinite recursion (safety check)
         if depth >= self.max_depth:
-            # Hit max depth - return draw value
-            return 0
+            # Hit max depth - evaluate with neural network instead of assuming draw
+            # Returning 0 would send wrong signal (position might be winning/losing)
+            # This is consistent with AlphaZero: leaf nodes are evaluated by network
+            _, v = self._expand(canonicalBoard)
+            return v
 
         # Get string representation for hashing
         s = self.game.stringRepresentation(canonicalBoard)
@@ -199,34 +226,46 @@ class MCTS:
         # Safety check: if no valid action found, this is an error state
         if best_act == -1:
             # No valid moves available - treat as draw
+            print("Warning: No valid action found in MCTS search; treating as draw.")
             return 0
 
         a = best_act
 
-        # Execute action
+        # Execute action from current player's perspective (always player=1 in canonical form)
         next_s, next_player = self.game.getNextState(canonicalBoard, 1, a)
+
+        # Convert next state to canonical form (from opponent's perspective as Player 1)
+        # If we were Black, next_player=-1 (White), so canonical swaps colors
+        # If we were White, next_player=-1 (Black), so canonical swaps colors back
         next_board = self.game.getCanonicalForm(next_s, next_player)
 
-        # Recursively search with depth tracking
+        # Recursively search opponent's position
+        # v will be from OPPONENT's perspective (opponent is "Player 1" in their canonical)
         v = self.search(next_board, depth + 1)
 
-        # Backpropagate
-        # IMPORTANT: v is from opponent's perspective, so we negate it to get our value
+        # Backpropagate and update Q-values
+        # CRITICAL: v is opponent's value, we need to negate it to get OUR value
+        # Why? Zero-sum game: opponent's +1 (win) = our -1 (loss)
+        # Example: if opponent evaluates their position as v=-0.8 (losing),
+        #          then our position value is -(-0.8)=+0.8 (winning)
         sa = (s, a)
         if sa in self.Qsa:
-            # Update Q-value with running average
-            # Store -v because Q should be from current player's perspective
+            # Update Q-value with running average: Q_new = (N*Q_old + new_value) / (N+1)
+            # We store -v because Q(s,a) must represent value from CURRENT player's perspective
             self.Qsa[sa] = (self.Nsa[sa] * self.Qsa[sa] + (-v)) / (self.Nsa[sa] + 1)
             self.Nsa[sa] += 1
         else:
-            # First visit - negate v to get value from current player's perspective
+            # First visit to this (state, action) pair
+            # Store -v to convert opponent's value to current player's value
             self.Qsa[sa] = -v
             self.Nsa[sa] = 1
 
         # Update state visit count
         self.Ns[s] = self.Ns.get(s, 0) + 1
 
-        return -v  # Negate because next player's value is negative of current
+        # Return negated value to parent (parent is our opponent, needs value from their perspective)
+        # This maintains the invariant: each level returns value from CURRENT player's perspective
+        return -v
 
     def _expand(self, canonicalBoard):
         """
@@ -261,7 +300,7 @@ class MCTS:
         transformed_board_array, _ = self._symmetry.apply_symmetry(board_array, 0, symmetry_id)
 
         # Convert transformed board to state format for network
-        from src.environment.board import AbaloneBoard
+        
         transformed_board = AbaloneBoard(size=canonicalBoard.size)
         transformed_board._board = transformed_board_array
         transformed_state = transformed_board.get_state(fast_mode=True)

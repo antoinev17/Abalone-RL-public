@@ -71,6 +71,7 @@ def train_alphazero(
     # Exploration parameters
     dirichlet_epsilon=0.25,
     dirichlet_alpha=0.3,
+    max_depth=500,
     # Intermediate rewards
     use_intermediate_rewards=False,
     reward_discount=0.99,
@@ -106,6 +107,7 @@ def train_alphazero(
         mlp_layers: Number of MLP layers in each GIN layer
         dirichlet_epsilon: Dirichlet noise weight for exploration
         dirichlet_alpha: Dirichlet noise concentration parameter
+        max_depth: Maximum MCTS search depth (prevents infinite recursion)
         num_workers: Number of parallel workers for self-play
         seed: Random seed for reproducibility (None = random)
     """
@@ -236,6 +238,7 @@ def train_alphazero(
         'cpuct': cpuct,
         'dirichlet_epsilon': dirichlet_epsilon,
         'dirichlet_alpha': dirichlet_alpha,
+        'maxDepth': max_depth,
 
         # Intermediate rewards
         'use_intermediate_rewards': use_intermediate_rewards,
@@ -366,6 +369,8 @@ if __name__ == "__main__":
                        help='Dirichlet noise weight for exploration (0=no noise, 0.25=AlphaGo Zero default)')
     parser.add_argument('--dirichlet_alpha', type=float, default=0.5,
                        help='Dirichlet noise concentration parameter (default: 0.4)')
+    parser.add_argument('--max_depth', type=int, default=500,
+                       help='Maximum MCTS search depth to prevent infinite recursion (default: 500)')
 
     # Intermediate rewards
     parser.add_argument('--use_intermediate_rewards', action='store_true',
@@ -448,6 +453,7 @@ if __name__ == "__main__":
         mlp_layers=args.mlp_layers,
         dirichlet_epsilon=args.dirichlet_epsilon,
         dirichlet_alpha=args.dirichlet_alpha,
+        max_depth=args.max_depth,
         use_intermediate_rewards=args.use_intermediate_rewards,
         reward_discount=args.reward_discount,
         skip_draws=args.skip_draws,

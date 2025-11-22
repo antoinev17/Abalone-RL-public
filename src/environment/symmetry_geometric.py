@@ -43,7 +43,7 @@ class GeometricSymmetry:
 
     def _reflect_hex_vertical(self, x: int, y: int) -> Tuple[int, int]:
         """
-        Reflect across vertical axis (y-axis, or equivalently q-axis).
+        Reflect across bottom-left / top-right axis.
         Formula: (x, y) → (y, x)
         """
         return (y, x)

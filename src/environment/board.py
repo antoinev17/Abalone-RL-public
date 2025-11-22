@@ -676,8 +676,26 @@ class AbaloneBoard:
 
         return flipped_state
 
+    def swap_colors(self) -> np.ndarray:
+        """Swap player colors (1<->2) without rotating board.
+
+        This is used for canonical form when combined with random symmetries.
+        The network always sees the current player as "1" (Black).
+
+        Returns:
+            np.ndarray: Board with colors swapped
+        """
+        swapped_board = self._board.copy()
+        # Swap 1->2 and 2->1, leave 0 unchanged
+        swapped_board[self._board == 1] = 2
+        swapped_board[self._board == 2] = 1
+        return swapped_board
+
     def flip_board_for_player_2(self) -> np.ndarray:
         """Flip the board array for player 2's perspective (180-degree rotation with player swap).
+
+        DEPRECATED: Use swap_colors() instead when using random symmetries in MCTS.
+        This method combines rotation and color swap, which is too rigid.
 
         Works with any board size.
 

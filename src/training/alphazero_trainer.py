@@ -57,6 +57,7 @@ class AlphaZeroTrainer:
                 - numMCTSSims: Number of MCTS simulations per move
                 - arenaCompare: Number of games for model comparison
                 - cpuct: PUCT exploration constant
+                - maxDepth: Maximum MCTS search depth (default: 500)
                 - checkpoint: Directory for saving checkpoints
                 - load_model: Whether to load existing checkpoint
                 - load_folder_file: Tuple (folder, file) for loading
@@ -264,10 +265,8 @@ class AlphaZeroTrainer:
             # Sample action from policy (action is in canonical space)
             action = np.random.choice(len(pi), p=pi)
 
-            # If player 2, we need to flip the action back to original board space
-            if current_player == 2:
-                # Flip action from canonical space to real board space
-                action = self._flip_action(action)
+            # NOTE: With color-swap canonical form (no rotation), actions are valid
+            # in both canonical and original space. No transformation needed.
 
             # Calculate step reward if using intermediate rewards
             step_reward = 0.0
@@ -448,6 +447,14 @@ class AlphaZeroTrainer:
 
                 # Update iteration outcomes from parallel results
                 iteration_outcomes = parallel_outcomes
+
+                # Check if we got any examples
+                if len(episode_examples_all) == 0:
+                    print(f"  WARNING: No examples collected (all games were draws)")
+                    print(f"  Skipping this iteration - will reuse previous iteration data")
+                    # Don't add to trainExamplesHistory - continue training on previous data
+                    continue
+
                 iteration_lengths.append(len(episode_examples_all) // self.args.get('numEps', 100))
 
                 # Data augmentation with symmetries
@@ -626,15 +633,22 @@ class AlphaZeroTrainer:
             if self.use_wandb:
                 total_decisive = arena_wins + arena_losses
                 final_win_rate = arena_wins / total_decisive if total_decisive > 0 else 0.5
+
+                # Calculate self-play statistics
+                total_selfplay = iteration_outcomes['p1_wins'] + iteration_outcomes['p2_wins'] + iteration_outcomes['draws']
+                starting_player_winrate = iteration_outcomes['p1_wins'] / total_selfplay if total_selfplay > 0 else 0.0
+
                 wandb.log({
                     "iteration/number": iteration,
                     "iteration/training_examples": num_train_examples,
                     "iteration/examples_this_iter": len(iterationTrainExamples),
-                    "iteration/arena_wins": arena_wins,
-                    "iteration/arena_losses": arena_losses,
-                    "iteration/arena_draws": arena_draws,
-                    "iteration/arena_win_rate": final_win_rate,
                     "iteration/model_accepted": 1 if accept_new else 0,
+                    "selfplay/starting_player_wins": iteration_outcomes['p1_wins'],
+                    "selfplay/non_starting_player_wins": iteration_outcomes['p2_wins'],
+                    "selfplay/draws": iteration_outcomes['draws'],
+                    "selfplay/total_games": total_selfplay,
+                    "selfplay/starting_player_winrate": starting_player_winrate,
+                    "arena/win_rate": final_win_rate,
                 })
 
     def train(self, examples):
@@ -704,12 +718,9 @@ class AlphaZeroTrainer:
                 pi_loss = -torch.sum(target_pis * torch.log(out_pi + 1e-8), dim=1).mean()
                 v_loss = F.mse_loss(out_v, target_vs)
 
-                # Entropy regularization to prevent policy collapse
-                # Encourages exploration by penalizing low-entropy (overconfident) policies
-                entropy_coef = self.args.get('entropy_coef', 0.01)
-                entropy = -torch.sum(out_pi * torch.log(out_pi + 1e-8), dim=1).mean()
-
-                total_loss_batch = pi_loss + v_loss - entropy_coef * entropy
+                # AlphaZero does NOT use entropy regularization
+                # Exploration comes from MCTS + Dirichlet noise, not from the loss
+                total_loss_batch = pi_loss + v_loss
 
                 # Backward pass
                 self.optimizer.zero_grad()

@@ -202,9 +202,8 @@ def self_play_worker(worker_id, model_state_dict, args, num_episodes, result_que
                     opponent = 3 - current_player
                     opponent_count_before = np.count_nonzero(board._board == opponent)
 
-                # Flip action for player 2 using the same logic as trainer
-                if current_player == 2:
-                    action = AbaloneBoard.flip_action_for_player_2(action, radius=radius)
+                # NOTE: With color-swap canonical form (no rotation), actions are valid
+                # in both canonical and original space. No transformation needed.
 
                 # Execute action
                 board, current_player = game.getNextState(board, current_player, action)
@@ -406,10 +405,8 @@ def parallel_self_play(network, args, num_episodes, num_workers=4):
         print(f"  Total examples: {len(all_examples)}")
         print(f"  Avg time per example: {total_time/len(all_examples):.2f}s")
     else:
-        print(f"  WARNING: No examples collected!")
+        print(f"  WARNING: No examples collected (all games were draws and skip_draws=True)")
+        print(f"  Returning empty list - trainer will reuse previous iteration data")
     print(f"{'='*60}\n")
-
-    if not all_examples:
-        raise RuntimeError("No training examples were collected from parallel self-play!")
 
     return all_examples, all_outcomes
