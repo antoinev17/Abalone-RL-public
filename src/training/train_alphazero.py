@@ -58,9 +58,9 @@ def train_alphazero(
     lr=0.001,
     batch_size=64,
     epochs=10,
-    entropy_coef=0.01,
     checkpoint_dir='checkpoints_alphazero',
     load_checkpoint=None,
+    clear_history=False,
     use_wandb=False,
     device='auto',
     # GNN architecture parameters
@@ -99,6 +99,7 @@ def train_alphazero(
         batch_size: Training batch size
         epochs: Training epochs per iteration
         checkpoint_dir: Directory to save checkpoints
+        clear_history: If True, clear training history after loading checkpoint (useful for transfer learning)
         use_wandb: Enable Weights & Biases logging
         device: Device to train on ('auto', 'cuda', 'mps', or 'cpu')
         hidden_dim: Hidden dimension for GNN
@@ -256,7 +257,6 @@ def train_alphazero(
         'lr': lr,
         'batch_size': batch_size,
         'epochs': epochs,
-        'entropy_coef': entropy_coef,
 
         # Network architecture
         'hidden_dim': hidden_dim,
@@ -288,6 +288,11 @@ def train_alphazero(
             if not success:
                 print(f"Warning: Failed to load checkpoint from {load_checkpoint}")
                 print("Starting training from scratch...")
+            elif clear_history:
+                print("Clearing training history as requested...")
+                trainer.trainExamplesHistory = []
+                trainer.current_iteration = 0
+                print(f"Training history cleared. Iteration counter reset. Starting fresh with loaded weights.")
         else:
             print(f"Warning: Checkpoint not found at {load_checkpoint}")
             print("Starting training from scratch...")
@@ -393,8 +398,6 @@ if __name__ == "__main__":
                        help='Training batch size (default: 256)')
     parser.add_argument('--epochs', type=int, default=5,
                        help='Training epochs per iteration (default: 5)')
-    parser.add_argument('--entropy_coef', type=float, default=0.01,
-                       help='Entropy regularization coefficient (default: 0.01)')
 
     # Buffer parameters (MEMORY OPTIMIZED - reduce data storage)
     parser.add_argument('--num_iters_history', type=int, default=10,
@@ -421,6 +424,8 @@ if __name__ == "__main__":
                        help='Directory to save checkpoints (default: checkpoints_alphazero)')
     parser.add_argument('--load_checkpoint', type=str, default=None,
                        help='Path to checkpoint file to load')
+    parser.add_argument('--clear_history', action='store_true',
+                       help='Clear training history after loading checkpoint (useful for transfer learning)')
     parser.add_argument('--wandb', action='store_true',
                        help='Enable Weights & Biases logging')
 
@@ -442,9 +447,9 @@ if __name__ == "__main__":
         lr=args.lr,
         batch_size=args.batch_size,
         epochs=args.epochs,
-        entropy_coef=args.entropy_coef,
         checkpoint_dir=args.checkpoint_dir,
         load_checkpoint=args.load_checkpoint,
+        clear_history=args.clear_history,
         use_wandb=args.wandb,
         device=args.device,
         hidden_dim=args.hidden_dim,

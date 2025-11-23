@@ -133,6 +133,7 @@ class AlphaZeroTrainer:
         # Statistics tracking
         self.total_episodes = 0
         self.total_steps = 0
+        self.current_iteration = 0  # Track iteration number across saves/loads
 
     def _flip_action(self, action_idx):
         """
@@ -413,9 +414,14 @@ class AlphaZeroTrainer:
         5. Accept new network if it wins enough games
         6. Save checkpoint
         """
-        for iteration in range(1, self.args.get('numIters', 100) + 1):
+        start_iteration = self.current_iteration + 1
+        end_iteration = self.current_iteration + self.args.get('numIters', 100)
+
+        for iteration in range(start_iteration, end_iteration + 1):
+            self.current_iteration = iteration
+
             print(f"\n{'='*60}")
-            print(f"Iteration {iteration}/{self.args.get('numIters', 100)}")
+            print(f"Iteration {iteration} (total iterations completed: {iteration - 1})")
             print(f"{'='*60}")
 
             # Self-play to generate training data
@@ -911,6 +917,7 @@ class AlphaZeroTrainer:
             'shared_network_state_dict': self.network.shared_network.state_dict(),
             'optimizer_state_dict': self.optimizer.state_dict(),
             'train_examples_history': self.trainExamplesHistory,
+            'current_iteration': self.current_iteration,
         }
 
         torch.save(checkpoint, filepath)
@@ -957,6 +964,11 @@ class AlphaZeroTrainer:
         self.trainExamplesHistory = checkpoint.get('train_examples_history', [])
         if self.trainExamplesHistory:
             print(f"  Loaded {len(self.trainExamplesHistory)} training example histories")
+
+        # Load iteration counter if available
+        self.current_iteration = checkpoint.get('current_iteration', 0)
+        if self.current_iteration > 0:
+            print(f"  Resuming from iteration {self.current_iteration}")
 
         # Update MCTS network to match loaded weights
         self.mcts_network.shared_network.load_state_dict(self.network.shared_network.state_dict())

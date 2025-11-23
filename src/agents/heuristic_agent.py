@@ -6,8 +6,8 @@ from src.environment.board import AbaloneBoard
 
 class HeuristicAgent:
     """A smarter agent that uses heuristics to evaluate moves."""
-    
-    def __init__(self, player: int = 2, max_check_moves: int = 50,
+
+    def __init__(self, player: int = 2, board_size: int = 9, max_check_moves: int = 50,
                  material_weight: float = 35.0,
                  position_weight: float = 3.0,
                  cohesion_weight: float = 2.0,
@@ -17,6 +17,7 @@ class HeuristicAgent:
 
         Args:
             player: The player number (1 for black, 2 for white)
+            board_size: Size of the board (5, 7, or 9)
             max_check_moves: Maximum number of moves to check
             material_weight: Weight for material advantage
             position_weight: Weight for position control
@@ -26,7 +27,12 @@ class HeuristicAgent:
         """
         self.player = player
         self.opponent = 3 - player
+        self.board_size = board_size
         self.max_check_moves = max_check_moves
+
+        # Calculate board dimensions
+        self.num_positions = {5: 19, 7: 37, 9: 61}[board_size]
+        self.radius = {5: 2, 7: 3, 9: 4}[board_size]
 
         # Store evaluation weights
         self.material_weight = material_weight
@@ -45,22 +51,21 @@ class HeuristicAgent:
         """Initialize weights for each position on the board.
         Accounts for the board's asymmetric x-coordinate layout and applies center bias.
         """
-        weights = np.zeros(61)
-        max_distance = 4  # Maximum distance from center
+        weights = np.zeros(self.num_positions)
 
-        for i in range(61):
-            x, y = AbaloneBoard.idx_to_hex(i)
+        for i in range(self.num_positions):
+            x, y = AbaloneBoard.idx_to_hex(i, radius=self.radius)
             # Use the correct distance calculation for hexagonal board
             dist_from_center = max(abs(x), abs(y)) if x * y >= 0 else abs(x) + abs(y)
 
             # Apply center bias if specified
             if self.center_bias != 1.0:
                 adjusted_distance = dist_from_center ** self.center_bias
-                max_adjusted = max_distance ** self.center_bias
+                max_adjusted = self.radius ** self.center_bias
                 weights[i] = 1.0 - (adjusted_distance / max_adjusted)
             else:
                 # Standard linear distance weighting
-                weights[i] = 1.0 - (dist_from_center / max_distance)
+                weights[i] = 1.0 - (dist_from_center / self.radius)
 
         return weights
         
@@ -71,7 +76,7 @@ class HeuristicAgent:
         if not self.seen_states:
             self.seen_states = set()
 
-        # Get valid moves using geometric encoding (shape: [61, 6, 7])
+        # Get valid moves using geometric encoding (shape: [num_positions, 6, 7])
         valid_moves = board_state.get_valid_moves(self.player)
 
         # Count total valid moves
@@ -81,7 +86,7 @@ class HeuristicAgent:
 
         # Collect all valid actions
         valid_actions = []
-        for front_marble in range(61):
+        for front_marble in range(self.num_positions):
             for move_direction in range(6):
                 for move_type in range(7):
                     if valid_moves[front_marble, move_direction, move_type]:
