@@ -572,3 +572,230 @@ def test_flip_action_small_board():
         assert 0 <= f_marble < 19, f"Flipped marble {f_marble} out of bounds"
         assert 0 <= f_dir < 6
         assert 0 <= f_type < 7
+
+
+def test_all_actions_on_small_board():
+    """
+    Test that all valid actions work correctly on size 5 board.
+    This helps diagnose if action space issues prevent learning to eliminate marbles.
+    """
+    from mcts.abalone_game import AbaloneGame
+    from environment.board import AbaloneBoard
+
+    game = AbaloneGame(board_size=5)
+
+    # Test initial board
+    board = game.getInitBoard()
+
+    print("\n" + "="*70)
+    print("TESTING ALL ACTIONS ON SIZE 5 BOARD")
+    print("="*70)
+
+    # Get valid moves for black
+    valid_moves_black = game.getValidMoves(board, 1)
+    valid_actions_black = np.where(valid_moves_black > 0)[0]
+
+    print(f"\nInitial board - Black's turn:")
+    print(f"Valid actions for Black: {len(valid_actions_black)}")
+
+    # Test each valid action
+    action_types_used = {
+        'single': 0,
+        'inline_2': 0,
+        'lateral_2': 0,
+        'inline_3': 0,
+        'lateral_3': 0
+    }
+
+    eliminations_found = 0
+    actions_tested = 0
+    failed_actions = []
+
+    for action in valid_actions_black:
+        # Decode action: action = front_marble * 42 + move_direction * 7 + move_type
+        marble = action // 42
+        remainder = action % 42
+        direction = remainder // 7
+        move_type = remainder % 7
+
+        # Categorize action type
+        if move_type == 0:
+            action_types_used['single'] += 1
+        elif move_type == 1:
+            action_types_used['inline_2'] += 1
+        elif move_type in [2, 3]:
+            action_types_used['lateral_2'] += 1
+        elif move_type == 4:
+            action_types_used['inline_3'] += 1
+        elif move_type in [5, 6]:
+            action_types_used['lateral_3'] += 1
+
+        # Try to execute the action
+        try:
+            next_board, next_player = game.getNextState(board, 1, action)
+            actions_tested += 1
+
+            # Check if any marbles were eliminated
+            black_before = np.count_nonzero(board._board == 1)
+            white_before = np.count_nonzero(board._board == 2)
+            black_after = np.count_nonzero(next_board._board == 1)
+            white_after = np.count_nonzero(next_board._board == 2)
+
+            if black_after < black_before or white_after < white_before:
+                eliminations_found += 1
+
+        except Exception as e:
+            failed_actions.append((action, marble, direction, move_type, str(e)))
+
+    print(f"\nAction types distribution:")
+    for action_type, count in action_types_used.items():
+        print(f"  {action_type}: {count}")
+
+    print(f"\nActions tested: {actions_tested}")
+    print(f"Actions that caused eliminations from initial position: {eliminations_found}")
+    print(f"Failed actions: {len(failed_actions)}")
+
+    if failed_actions:
+        print("\nFailed actions details:")
+        for action, marble, direction, move_type, error in failed_actions[:5]:
+            print(f"  Action {action} (marble={marble}, dir={direction}, type={move_type}): {error}")
+
+    # Now test a position where elimination is possible
+    print("\n" + "="*70)
+    print("TESTING ELIMINATION SCENARIOS")
+    print("="*70)
+
+    # Create a custom board where Black can push White marble off
+    custom_board = AbaloneBoard(size=5)
+    custom_board.empty_board()
+
+    # Set up a scenario: Black marbles can push White off the edge
+    # Place 2 Black marbles inline and 1 White marble in front at edge
+    # Using hex coordinates for size 5 (radius 2)
+    # Edge position: (2, 0) is near the right edge
+    # Black at (0, 0) and (1, 0), White at (2, 0)
+
+    custom_board._board[custom_board._hex_to_idx[(0, 0)]] = 1  # Black
+    custom_board._board[custom_board._hex_to_idx[(1, 0)]] = 1  # Black
+    custom_board._board[custom_board._hex_to_idx[(2, 0)]] = 2  # White at edge
+
+    print("\nCustom board setup (Black can push White off):")
+    print(custom_board)
+
+    # Get valid moves
+    valid_moves_custom = game.getValidMoves(custom_board, 1)
+    valid_actions_custom = np.where(valid_moves_custom > 0)[0]
+
+    print(f"Valid actions: {len(valid_actions_custom)}")
+
+    # Test each action to find elimination moves
+    elimination_actions = []
+
+    for action in valid_actions_custom:
+        # Decode action
+        marble = action // 42
+        remainder = action % 42
+        direction = remainder // 7
+        move_type = remainder % 7
+
+        try:
+            next_board, next_player = game.getNextState(custom_board, 1, action)
+
+            white_before = np.count_nonzero(custom_board._board == 2)
+            white_after = np.count_nonzero(next_board._board == 2)
+
+            if white_after < white_before:
+                eliminated = white_before - white_after
+                elimination_actions.append((action, marble, direction, move_type, eliminated))
+
+        except Exception:
+            pass
+
+    print(f"\nElimination actions found: {len(elimination_actions)}")
+
+    if elimination_actions:
+        print("Elimination actions details:")
+        for action, marble, direction, move_type, eliminated in elimination_actions:
+            marble_pos = custom_board.idx_to_hex(marble)
+            print(f"  Action {action}: marble at {marble_pos}, direction={direction}, type={move_type}, eliminated={eliminated}")
+    else:
+        print("⚠️  WARNING: No elimination actions found in custom scenario!")
+        print("   This might explain why the model doesn't learn to eliminate marbles.")
+
+    # Test another scenario: 3v2 push (testing INLINE-3 moves)
+    print("\n" + "="*70)
+    print("TESTING 3v2 PUSH SCENARIO (INLINE-3)")
+    print("="*70)
+
+    custom_board2 = AbaloneBoard(size=5)
+    custom_board2.empty_board()
+
+    # 3 Black marbles pushing 2 White marbles in a straight line
+    # Use horizontal direction: 3 Black on left pushing 2 White to the right
+    custom_board2._board[custom_board2._hex_to_idx[(-2, 0)]] = 1  # Black
+    custom_board2._board[custom_board2._hex_to_idx[(-1, 0)]] = 1  # Black
+    custom_board2._board[custom_board2._hex_to_idx[(0, 0)]] = 1   # Black
+    custom_board2._board[custom_board2._hex_to_idx[(1, 0)]] = 2   # White
+    custom_board2._board[custom_board2._hex_to_idx[(2, 0)]] = 2   # White (at edge)
+
+    print("\nCustom board setup (3 Black vs 2 White inline):")
+    print(custom_board2)
+
+    valid_moves_custom2 = game.getValidMoves(custom_board2, 1)
+    valid_actions_custom2 = np.where(valid_moves_custom2 > 0)[0]
+
+    # Check for inline-3 moves
+    inline3_actions = []
+    elimination_actions2 = []
+
+    for action in valid_actions_custom2:
+        # Decode action
+        marble = action // 42
+        remainder = action % 42
+        direction = remainder // 7
+        move_type = remainder % 7
+
+        # Track inline-3 moves
+        if move_type == 4:  # INLINE_3
+            inline3_actions.append((action, marble, direction, move_type))
+
+        try:
+            next_board, next_player = game.getNextState(custom_board2, 1, action)
+
+            white_before = np.count_nonzero(custom_board2._board == 2)
+            white_after = np.count_nonzero(next_board._board == 2)
+
+            if white_after < white_before:
+                eliminated = white_before - white_after
+                elimination_actions2.append((action, marble, direction, move_type, eliminated))
+
+        except Exception:
+            pass
+
+    print(f"\nINLINE-3 actions found: {len(inline3_actions)}")
+    if inline3_actions:
+        print("INLINE-3 actions details:")
+        for action, marble, direction, move_type in inline3_actions:
+            marble_pos = custom_board2.idx_to_hex(marble)
+            print(f"  Action {action}: marble at {marble_pos}, direction={direction}, type={move_type}")
+
+    print(f"\nElimination actions found in 3v2: {len(elimination_actions2)}")
+
+    if elimination_actions2:
+        print("3v2 Elimination actions details:")
+        for action, marble, direction, move_type, eliminated in elimination_actions2:
+            marble_pos = custom_board2.idx_to_hex(marble)
+            type_names = ['SINGLE', 'INLINE_2', 'LATERAL_2_RIGHT', 'LATERAL_2_LEFT',
+                          'INLINE_3', 'LATERAL_3_RIGHT', 'LATERAL_3_LEFT']
+            print(f"  Action {action}: marble at {marble_pos}, direction={direction}, type={type_names[move_type]}, eliminated={eliminated}")
+
+    # Assertions
+    assert actions_tested > 0, "Should have tested some actions"
+    assert len(failed_actions) == 0, f"All valid actions should execute without errors, but {len(failed_actions)} failed"
+    assert len(elimination_actions) > 0, "Should find elimination moves in 2v1 edge scenario"
+    assert len(inline3_actions) > 0, "Should find INLINE-3 moves in 3v2 scenario"
+    assert len(elimination_actions2) > 0, "Should find elimination moves in 3v2 scenario"
+
+    print("\n" + "="*70)
+    print("✓ ALL TESTS PASSED")
+    print("="*70)

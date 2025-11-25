@@ -418,16 +418,16 @@ class AbaloneBoard:
 
         elif self.radius == 3:
             # Radius 3: 7×7 board, 37 positions
-            # Each player gets 11 marbles (symmetric)
+            # Each player gets 11 marbles (symmetric and centered)
             black_hex = [
                 (-3, -3), (-2, -3), (-1, -3), (0, -3),
                 (-3, -2), (-2, -2), (-1, -2), (0, -2), (1, -2),
-                (-2, -1), (-1, -1)
+                (-1, -1), (0, -1)
             ]
             white_hex = [
                 (0, 3), (1, 3), (2, 3), (3, 3),
                 (-1, 2), (0, 2), (1, 2), (2, 2), (3, 2),
-                (1, 1), (2, 1)
+                (0, 1), (1, 1)
             ]
 
         elif self.radius == 4:
