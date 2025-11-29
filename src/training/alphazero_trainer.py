@@ -542,13 +542,25 @@ class AlphaZeroTrainer:
             for e in self.trainExamplesHistory:
                 trainExamples.extend(e)
 
-            # Sample if we have more examples than max training samples
+            # Sample if we have more examples than max training samples AND not using resample_between_epochs
             max_train_samples = self.args.get('max_train_samples', None)
-            if max_train_samples and len(trainExamples) > max_train_samples:
+            resample_between_epochs = self.args.get('resample_between_epochs', False)
+
+            if resample_between_epochs and max_train_samples:
+                # Keep full buffer for resampling between epochs
+                print(f"\nTraining with resampling: {max_train_samples} samples/epoch from {len(trainExamples)} buffer...")
+                sampled_examples = None  # Will be sampled each epoch
+                full_buffer = trainExamples
+            elif max_train_samples and len(trainExamples) > max_train_samples:
+                # Traditional: sample once for all epochs
                 indices = np.random.choice(len(trainExamples), size=max_train_samples, replace=False)
-                trainExamples = [trainExamples[i] for i in indices]
+                sampled_examples = [trainExamples[i] for i in indices]
+                full_buffer = None
                 print(f"\nSampled {max_train_samples} from {len(self.trainExamplesHistory)} iterations of history...")
             else:
+                # Use all examples
+                sampled_examples = trainExamples
+                full_buffer = None
                 print(f"\nTraining on {len(trainExamples)} examples...")
 
             # Save current network for comparison
@@ -574,7 +586,12 @@ class AlphaZeroTrainer:
             prev_mcts = MCTS(self.game, prev_network_cpu.shared_network, self.args)
 
             # Train network on examples
-            self.train(trainExamples)
+            if resample_between_epochs:
+                # Pass full buffer for resampling between epochs
+                self.train(examples=sampled_examples if sampled_examples else full_buffer, full_buffer=full_buffer)
+            else:
+                # Traditional training
+                self.train(sampled_examples)
 
             # MEMORY OPTIMIZATION: Save count before deleting, then clear the flattened list
             # Note: trainExamplesHistory is preserved for next iteration
@@ -657,15 +674,17 @@ class AlphaZeroTrainer:
                     "arena/win_rate": final_win_rate,
                 })
 
-    def train(self, examples):
+    def train(self, examples, full_buffer=None):
         """
         Train neural network on examples.
 
         Args:
-            examples: List of (state_array, pi, v) tuples
+            examples: List of (state_array, pi, v) tuples (used if full_buffer is None)
                 - state_array: Numpy array of board state [9, num_positions]
                 - pi: Target policy (MCTS visit counts)
                 - v: Target value (game outcome)
+            full_buffer: Optional full training buffer for resampling between epochs
+                If provided, will sample max_train_samples from this buffer each epoch
         """
         from src.models.graph_builder import AbaloneGraphBuilder
 
@@ -673,12 +692,29 @@ class AlphaZeroTrainer:
 
         batch_size = self.args.get('batch_size', 64)
         epochs = self.args.get('epochs', 10)
+        resample_between_epochs = self.args.get('resample_between_epochs', False)
+        max_train_samples = self.args.get('max_train_samples', None)
+
+        # Determine if we should resample
+        should_resample = (resample_between_epochs and
+                          full_buffer is not None and
+                          max_train_samples is not None and
+                          len(full_buffer) > max_train_samples)
 
         for epoch in range(epochs):
             print(f"  Epoch {epoch + 1}/{epochs}")
 
+            # Resample from full buffer if enabled
+            if should_resample:
+                indices = np.random.choice(len(full_buffer), size=max_train_samples, replace=False)
+                epoch_examples = [full_buffer[i] for i in indices]
+                if epoch == 0:
+                    print(f"    Resampling {max_train_samples} examples from {len(full_buffer)} buffer each epoch")
+            else:
+                epoch_examples = examples
+
             # Shuffle examples
-            np.random.shuffle(examples)
+            np.random.shuffle(epoch_examples)
 
             # Mini-batch training
             total_loss = 0
@@ -686,8 +722,8 @@ class AlphaZeroTrainer:
             total_v_loss = 0
             num_batches = 0
 
-            for batch_idx in range(0, len(examples), batch_size):
-                batch = examples[batch_idx:batch_idx + batch_size]
+            for batch_idx in range(0, len(epoch_examples), batch_size):
+                batch = epoch_examples[batch_idx:batch_idx + batch_size]
 
                 # Convert batch to tensors
                 # MEMORY OPTIMIZATION: examples now store state arrays, not board objects

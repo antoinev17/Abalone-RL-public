@@ -54,6 +54,7 @@ def train_alphazero(
     arena_compare=40,
     num_iters_history=20,
     max_train_samples=None,
+    resample_between_epochs=False,
     max_moves=500,
     lr=0.001,
     batch_size=64,
@@ -233,6 +234,7 @@ def train_alphazero(
         'updateThreshold': update_threshold,
         'numItersForTrainExamplesHistory': num_iters_history,
         'max_train_samples': max_train_samples,
+        'resample_between_epochs': resample_between_epochs,
 
         # MCTS
         'numMCTSSims': num_sims,
@@ -404,6 +406,8 @@ if __name__ == "__main__":
                        help='Number of iterations of examples to keep (default: 10)')
     parser.add_argument('--max_train_samples', type=int, default=32768,
                        help='Max samples per training iteration (default: 32768)')
+    parser.add_argument('--resample_between_epochs', action='store_true',
+                       help='Resample from buffer between each epoch for better data diversity')
 
     # GNN architecture
     parser.add_argument('--hidden_dim', type=int, default=256,
@@ -443,6 +447,7 @@ if __name__ == "__main__":
         arena_compare=args.arena_compare,
         num_iters_history=args.num_iters_history,
         max_train_samples=args.max_train_samples,
+        resample_between_epochs=args.resample_between_epochs,
         max_moves=args.max_moves,
         lr=args.lr,
         batch_size=args.batch_size,

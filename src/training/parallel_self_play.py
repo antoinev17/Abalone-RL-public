@@ -357,7 +357,7 @@ def parallel_self_play(network, args, num_episodes, num_workers=4):
     for _ in range(num_workers):
         try:
             # Add timeout to detect hung workers (30 minutes per worker)
-            result = result_queue.get(timeout=1800)
+            result = result_queue.get(timeout=2700)
             completed_workers += 1
             all_examples.extend(result['examples'])
             # Aggregate outcomes

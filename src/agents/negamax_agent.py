@@ -1,6 +1,6 @@
 import numpy as np
 from typing import List, Tuple, Optional
-from environment.board import AbaloneBoard
+from src.environment.board import AbaloneBoard
 
 
 class NegaMaxAgent:
