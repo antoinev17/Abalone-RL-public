@@ -162,7 +162,7 @@ def self_play_worker(worker_id, model_state_dict, args, num_episodes, result_que
 
         # Resignation threshold - if enabled, resign when value prediction is very negative
         resignation_enabled = args.get('resignation_enabled', False)
-        resignation_threshold = args.get('resignation_threshold', -0.85)
+        resignation_threshold = args.get('resignation_threshold', -0.99)
 
         import gc
         for ep_idx in range(num_episodes):
@@ -196,7 +196,7 @@ def self_play_worker(worker_id, model_state_dict, args, num_episodes, result_que
                 pi = mcts.getActionProb(canonical_board, temp=temp)
 
                 # Check resignation if enabled (after a few moves to avoid early resignations)
-                if resignation_enabled and episode_step > 30:
+                if resignation_enabled and episode_step > 100:
                     # Get value prediction from network
                     graph_builder = AbaloneGraphBuilder(board_size=board_size)
                     state_array = canonical_board.get_state()
