@@ -198,7 +198,7 @@ def self_play_worker(worker_id, model_state_dict, args, num_episodes, result_que
                 if resignation_enabled and episode_step > 10:
                     # Get value prediction from network
                     graph_builder = AbaloneGraphBuilder(board_size=board_size)
-                    state_array = canonical_board.get_state_array()
+                    state_array = canonical_board.get_state()
                     graph_data = graph_builder.state_to_graph_with_global_node(state_array)
 
                     with torch.no_grad():
