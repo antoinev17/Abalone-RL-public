@@ -394,7 +394,7 @@ if __name__ == "__main__":
                        help='Penalty for draw/timeout games (e.g., -0.3 means draws get value -0.3 instead of 0)')
     parser.add_argument('--resignation_enabled', action='store_true',
                        help='Enable resignation when value prediction is very negative')
-    parser.add_argument('--resignation_threshold', type=float, default=-0.85,
+    parser.add_argument('--resignation_threshold', type=float, default=-0.99,
                        help='Resign if value prediction < threshold (default: -0.85)')
 
     # Reproducibility
