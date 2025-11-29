@@ -78,6 +78,8 @@ def train_alphazero(
     reward_discount=0.99,
     skip_draws=False,
     draw_penalty=0.0,
+    resignation_enabled=False,
+    resignation_threshold=-0.85,
     num_workers=None,
     seed=None,
 ):
@@ -248,6 +250,8 @@ def train_alphazero(
         'reward_discount': reward_discount,
         'skip_draws': skip_draws,
         'draw_penalty': draw_penalty,
+        'resignation_enabled': resignation_enabled,
+        'resignation_threshold': resignation_threshold,
 
         # Reproducibility
         'seed': seed,
@@ -388,6 +392,10 @@ if __name__ == "__main__":
                        help='Skip draw games - do not include them in training data')
     parser.add_argument('--draw_penalty', type=float, default=0.0,
                        help='Penalty for draw/timeout games (e.g., -0.3 means draws get value -0.3 instead of 0)')
+    parser.add_argument('--resignation_enabled', action='store_true',
+                       help='Enable resignation when value prediction is very negative')
+    parser.add_argument('--resignation_threshold', type=float, default=-0.85,
+                       help='Resign if value prediction < threshold (default: -0.85)')
 
     # Reproducibility
     parser.add_argument('--seed', type=int, default=None,
@@ -468,6 +476,8 @@ if __name__ == "__main__":
         reward_discount=args.reward_discount,
         skip_draws=args.skip_draws,
         draw_penalty=args.draw_penalty,
+        resignation_enabled=args.resignation_enabled,
+        resignation_threshold=args.resignation_threshold,
         num_workers=args.workers,
         seed=args.seed,
     )

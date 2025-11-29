@@ -140,7 +140,7 @@ def self_play_worker(worker_id, model_state_dict, args, num_episodes, result_que
         mcts = MCTS(game, policy_net.shared_network, args)
 
         all_examples = []
-        outcomes = {'p1_wins': 0, 'p2_wins': 0, 'draws': 0}
+        outcomes = {'p1_wins': 0, 'p2_wins': 0, 'draws': 0, 'resignations': 0}
         print(f"Worker {worker_id}: Ready to start self-play")
     except Exception as e:
         print(f"Worker {worker_id}: Failed during setup: {e}")
@@ -157,6 +157,10 @@ def self_play_worker(worker_id, model_state_dict, args, num_episodes, result_que
         # Check if using intermediate rewards
         use_intermediate_rewards = args.get('use_intermediate_rewards', False)
         reward_discount = args.get('reward_discount', 0.99)
+
+        # Resignation threshold - if enabled, resign when value prediction is very negative
+        resignation_enabled = args.get('resignation_enabled', False)
+        resignation_threshold = args.get('resignation_threshold', -0.85)
 
         import gc
         for ep_idx in range(num_episodes):
@@ -188,6 +192,56 @@ def self_play_worker(worker_id, model_state_dict, args, num_episodes, result_que
                 canonical_board = game.getCanonicalForm(board, current_player)
                 temp = int(episode_step < args.get('tempThreshold', 15))
                 pi = mcts.getActionProb(canonical_board, temp=temp)
+
+                # Check resignation if enabled (after a few moves to avoid early resignations)
+                if resignation_enabled and episode_step > 10:
+                    # Get value prediction from network
+                    import torch
+                    from src.models.graph_builder import AbaloneGraphBuilder
+
+                    graph_builder = AbaloneGraphBuilder(board_size=board_size)
+                    state_array = canonical_board.get_state_array()
+                    graph_data = graph_builder.state_to_graph_with_global_node(state_array)
+
+                    with torch.no_grad():
+                        graph_input = {
+                            'node_features': graph_data['node_features'].unsqueeze(0).to('cpu'),
+                            'edge_index': graph_data['edge_index'].to('cpu'),
+                            'edge_attr': graph_data['edge_attr'].to('cpu'),
+                            'batch': torch.zeros(graph_data['node_features'].shape[0], dtype=torch.long).to('cpu')
+                        }
+                        _, value = policy_net.shared_network(graph_input, return_value=True)
+                        value_pred = value.item()
+
+                    # If value prediction is very negative, resign (current player loses)
+                    if value_pred < resignation_threshold:
+                        # Current player resigns, opponent wins
+                        r = -1  # Current player loses
+
+                        # Assign values to all examples
+                        if use_intermediate_rewards:
+                            result = _compute_discounted_returns_worker(
+                                trainExamples, step_rewards, r, current_player, reward_discount
+                            )
+                        else:
+                            result = [
+                                (x[0], x[2], r * ((-1) ** (x[1] != current_player)))
+                                for x in trainExamples
+                            ]
+                        all_examples.extend(result)
+
+                        # Track outcome
+                        outcomes['resignations'] += 1
+                        winner = 3 - current_player  # Opponent wins
+                        starting_player = trainExamples[0][1]
+                        if winner == starting_player:
+                            outcomes['p1_wins'] += 1
+                        else:
+                            outcomes['p2_wins'] += 1
+
+                        print(f"Worker {worker_id}: Episode {ep_idx+1}/{num_episodes} - Player {current_player} "
+                              f"RESIGNED at move {episode_step} (value={value_pred:.3f})")
+                        break  # End episode
 
                 # Store training example (MUST be inside loop!)
                 trainExamples.append([canonical_board, current_player, pi, None])
@@ -350,7 +404,7 @@ def parallel_self_play(network, args, num_episodes, num_workers=4):
     # Collect results with progress tracking
     print(f"\nCollecting results...")
     all_examples = []
-    all_outcomes = {'p1_wins': 0, 'p2_wins': 0, 'draws': 0}
+    all_outcomes = {'p1_wins': 0, 'p2_wins': 0, 'draws': 0, 'resignations': 0}
     completed_workers = 0
     errors = []
 
