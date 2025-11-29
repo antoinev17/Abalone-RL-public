@@ -80,6 +80,9 @@ def train_alphazero(
     draw_penalty=0.0,
     resignation_enabled=False,
     resignation_threshold=-0.85,
+    # Multi-size training
+    board_sizes=None,
+    curriculum='progressive',
     num_workers=None,
     seed=None,
 ):
@@ -253,6 +256,9 @@ def train_alphazero(
         'resignation_enabled': resignation_enabled,
         'resignation_threshold': resignation_threshold,
 
+        # Multi-size training
+        'curriculum': curriculum,
+
         # Reproducibility
         'seed': seed,
 
@@ -283,7 +289,8 @@ def train_alphazero(
         network=policy_net,
         args=args,
         use_wandb=use_wandb,
-        num_workers=num_workers
+        num_workers=num_workers,
+        board_sizes=board_sizes
     )
 
     # Load checkpoint if specified
@@ -397,6 +404,13 @@ if __name__ == "__main__":
     parser.add_argument('--resignation_threshold', type=float, default=-0.85,
                        help='Resign if value prediction < threshold (default: -0.85)')
 
+    # Multi-size training
+    parser.add_argument('--board_sizes', type=int, nargs='+', default=None,
+                       help='Board sizes to train on (e.g., 5 7 9). If not specified, uses --board_size only.')
+    parser.add_argument('--curriculum', type=str, default='progressive',
+                       choices=['progressive', 'equal', 'proportional'],
+                       help='Curriculum strategy for multi-size training (default: progressive)')
+
     # Reproducibility
     parser.add_argument('--seed', type=int, default=None,
                        help='Random seed for reproducibility (default: None = random)')
@@ -478,6 +492,8 @@ if __name__ == "__main__":
         draw_penalty=args.draw_penalty,
         resignation_enabled=args.resignation_enabled,
         resignation_threshold=args.resignation_threshold,
+        board_sizes=args.board_sizes,
+        curriculum=args.curriculum,
         num_workers=args.workers,
         seed=args.seed,
     )
