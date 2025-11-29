@@ -41,7 +41,7 @@ class AlphaZeroTrainer:
     5. Keep better model and repeat
     """
 
-    def __init__(self, network, args, use_wandb=False, num_workers=None):
+    def __init__(self, network, args, use_wandb=False, num_workers=None, board_sizes=None):
         """
         Initialize AlphaZero trainer.
 
@@ -67,6 +67,7 @@ class AlphaZeroTrainer:
                 - epochs: Training epochs per iteration
             use_wandb: Whether to use Weights & Biases logging
             num_workers: Number of parallel workers for self-play (None = sequential)
+            board_sizes: List of board sizes for multi-size training (None = single size)
         """
         self.network = network
         self.board_size = args.get('board_size', 9)
@@ -74,6 +75,19 @@ class AlphaZeroTrainer:
         self.args = args
         self.use_wandb = use_wandb and WANDB_AVAILABLE
         self.num_workers = num_workers
+
+        # Multi-size training support
+        self.board_sizes = board_sizes or [self.board_size]
+        if len(self.board_sizes) > 1:
+            from src.training.curriculum_scheduler import CurriculumScheduler
+            self.curriculum = CurriculumScheduler(
+                self.board_sizes,
+                args.get('curriculum', 'progressive')
+            )
+            print(f"Multi-size training enabled: {self.board_sizes}")
+            print(f"Curriculum strategy: {args.get('curriculum', 'progressive')}")
+        else:
+            self.curriculum = None
 
         # Calculate dynamic dimensions based on board size
         self.num_positions = {5: 19, 7: 37, 9: 61}[self.board_size]
@@ -444,15 +458,48 @@ class AlphaZeroTrainer:
                 )
                 self.mcts_network.eval()  # Ensure eval mode for inference
 
-                episode_examples_all, parallel_outcomes = parallel_self_play(
-                    self.mcts_network,
-                    self.args,
-                    self.args.get('numEps', 100),
-                    self.num_workers
-                )
+                # Check if multi-size training
+                if self.curriculum:
+                    # Multi-size training: execute self-play on each size
+                    episodes_per_size = self.curriculum.get_episodes_per_size(
+                        i, self.args.get('numEps', 100)
+                    )
+                    print(f"\n  Multi-size self-play distribution:")
+                    for size, num_eps in sorted(episodes_per_size.items()):
+                        print(f"    {size}×{size}: {num_eps} games")
 
-                # Update iteration outcomes from parallel results
-                iteration_outcomes = parallel_outcomes
+                    episode_examples_all = []
+                    iteration_outcomes = {'p1_wins': 0, 'p2_wins': 0, 'draws': 0, 'resignations': 0}
+
+                    for board_size, num_eps in sorted(episodes_per_size.items()):
+                        if num_eps == 0:
+                            continue
+
+                        print(f"\n  Self-play on {board_size}×{board_size} board ({num_eps} games)...")
+
+                        # Temporarily update args for this size
+                        size_args = self.args.copy()
+                        size_args['board_size'] = board_size
+
+                        size_examples, size_outcomes = parallel_self_play(
+                            self.mcts_network,
+                            size_args,
+                            num_eps,
+                            self.num_workers
+                        )
+
+                        episode_examples_all.extend(size_examples)
+                        for key in iteration_outcomes:
+                            iteration_outcomes[key] += size_outcomes.get(key, 0)
+
+                else:
+                    # Single-size training (backward compatible)
+                    episode_examples_all, iteration_outcomes = parallel_self_play(
+                        self.mcts_network,
+                        self.args,
+                        self.args.get('numEps', 100),
+                        self.num_workers
+                    )
 
                 # Check if we got any examples
                 if len(episode_examples_all) == 0:
@@ -465,11 +512,24 @@ class AlphaZeroTrainer:
 
                 # Data augmentation with symmetries
                 # MEMORY OPTIMIZATION: Store lightweight state arrays instead of full board objects
-                for board, pi, v in episode_examples_all:
-                    for sym_board, sym_pi in self.game.getSymmetries(board, pi):
+                # Handle both 3-tuple (old) and 4-tuple (new with board_size) formats
+                for example in episode_examples_all:
+                    if len(example) == 4:
+                        board, pi, v, board_size = example
+                    else:
+                        board, pi, v = example
+                        board_size = self.board_size  # Backward compatibility
+
+                    # Get game instance for this board size
+                    if board_size != self.board_size:
+                        size_game = AbaloneGame(board_size=board_size)
+                    else:
+                        size_game = self.game
+
+                    for sym_board, sym_pi in size_game.getSymmetries(board, pi):
                         # Convert board to lightweight numpy array
                         state_array = sym_board.get_state(fast_mode=True)
-                        iterationTrainExamples.append((state_array, sym_pi, v))
+                        iterationTrainExamples.append((state_array, sym_pi, v, board_size))
 
                 print(f"  Parallel self-play complete ({len(iterationTrainExamples)} examples collected)")
 
@@ -676,13 +736,14 @@ class AlphaZeroTrainer:
 
     def train(self, examples, full_buffer=None):
         """
-        Train neural network on examples.
+        Train neural network on examples with size-grouped batching.
 
         Args:
-            examples: List of (state_array, pi, v) tuples (used if full_buffer is None)
+            examples: List of (state_array, pi, v, board_size) tuples
                 - state_array: Numpy array of board state [9, num_positions]
                 - pi: Target policy (MCTS visit counts)
                 - v: Target value (game outcome)
+                - board_size: Size of board (for multi-size training)
             full_buffer: Optional full training buffer for resampling between epochs
                 If provided, will sample max_train_samples from this buffer each epoch
         """
@@ -695,108 +756,149 @@ class AlphaZeroTrainer:
         resample_between_epochs = self.args.get('resample_between_epochs', False)
         max_train_samples = self.args.get('max_train_samples', None)
 
-        # Determine if we should resample
-        should_resample = (resample_between_epochs and
-                          full_buffer is not None and
-                          max_train_samples is not None and
-                          len(full_buffer) > max_train_samples)
+        # Group examples by board size for size-homogeneous batching
+        print("\n  Grouping examples by board size...")
+        examples_by_size = {}
+        full_buffer_by_size = {}
 
-        for epoch in range(epochs):
-            print(f"  Epoch {epoch + 1}/{epochs}")
-
-            # Resample from full buffer if enabled
-            if should_resample:
-                indices = np.random.choice(len(full_buffer), size=max_train_samples, replace=False)
-                epoch_examples = [full_buffer[i] for i in indices]
-                if epoch == 0:
-                    print(f"    Resampling {max_train_samples} examples from {len(full_buffer)} buffer each epoch")
+        for example in examples:
+            if len(example) == 4:
+                state, pi, v, size = example
             else:
-                epoch_examples = examples
+                # Backward compatibility with 3-tuple format
+                state, pi, v = example
+                size = self.board_size
 
-            # Shuffle examples
-            np.random.shuffle(epoch_examples)
+            if size not in examples_by_size:
+                examples_by_size[size] = []
+            examples_by_size[size].append((state, pi, v))
 
-            # Mini-batch training
-            total_loss = 0
-            total_pi_loss = 0
-            total_v_loss = 0
-            num_batches = 0
+        if full_buffer:
+            for example in full_buffer:
+                if len(example) == 4:
+                    state, pi, v, size = example
+                else:
+                    state, pi, v = example
+                    size = self.board_size
 
-            for batch_idx in range(0, len(epoch_examples), batch_size):
-                batch = epoch_examples[batch_idx:batch_idx + batch_size]
+                if size not in full_buffer_by_size:
+                    full_buffer_by_size[size] = []
+                full_buffer_by_size[size].append((state, pi, v))
 
-                # Convert batch to tensors
-                # MEMORY OPTIMIZATION: examples now store state arrays, not board objects
-                state_arrays, target_pis, target_vs = zip(*batch)
+        # Print distribution
+        for size in sorted(examples_by_size.keys()):
+            print(f"    {size}×{size}: {len(examples_by_size[size])} examples")
 
-                # Build batched graph input
-                graph_builder = AbaloneGraphBuilder(board_size=self.board_size)
+        # Train on each size group separately (maintains homogeneous batches)
+        for board_size in sorted(examples_by_size.keys()):
+            size_examples = examples_by_size[board_size]
+            size_full_buffer = full_buffer_by_size.get(board_size, None)
 
-                # Use graph_builder's batch method for proper PyG batching with global node
-                states_array = np.array(state_arrays)  # Shape: [batch_size, 9, num_positions]
-                graph_data = graph_builder.batch_state_to_graph_with_global_node(states_array)
+            print(f"\n  Training on {board_size}×{board_size} boards ({len(size_examples)} examples):")
 
-                # graph_data is already a dict with correct keys
-                graph_input = graph_data
+            # Determine if we should resample for this size
+            should_resample = (resample_between_epochs and
+                              size_full_buffer is not None and
+                              max_train_samples is not None and
+                              len(size_full_buffer) > max_train_samples)
 
-                # Move to device
-                device = next(self.network.parameters()).device
-                graph_input['node_features'] = graph_input['node_features'].to(device)
-                graph_input['edge_index'] = graph_input['edge_index'].to(device)
-                graph_input['edge_attr'] = graph_input['edge_attr'].to(device)
-                graph_input['batch'] = graph_input['batch'].to(device)
+            for epoch in range(epochs):
+                print(f"    Epoch {epoch + 1}/{epochs}")
 
-                target_pis = torch.FloatTensor(np.array(target_pis)).to(device)
-                target_vs = torch.FloatTensor(np.array(target_vs)).unsqueeze(1).to(device)
+                # Resample from full buffer if enabled
+                if should_resample:
+                    sample_size = min(max_train_samples, len(size_full_buffer))
+                    indices = np.random.choice(len(size_full_buffer), size=sample_size, replace=False)
+                    epoch_examples = [size_full_buffer[i] for i in indices]
+                    if epoch == 0:
+                        print(f"      Resampling {sample_size} examples from {len(size_full_buffer)} buffer each epoch")
+                else:
+                    epoch_examples = size_examples
 
-                # Forward pass - use shared_network to get both policy and value
-                out_pi, out_v = self.network.shared_network(graph_input, return_value=True)
+                # Shuffle examples
+                np.random.shuffle(epoch_examples)
 
-                # Compute losses
-                # Note: out_pi is already a probability distribution (softmax applied in network)
-                # So we use KL divergence instead of cross_entropy (which expects logits)
-                # KL(target || pred) = sum(target * log(target/pred))
-                # We minimize cross-entropy: -sum(target * log(pred)) which is equivalent
-                pi_loss = -torch.sum(target_pis * torch.log(out_pi + 1e-8), dim=1).mean()
-                v_loss = F.mse_loss(out_v, target_vs)
+                # Mini-batch training
+                total_loss = 0
+                total_pi_loss = 0
+                total_v_loss = 0
+                num_batches = 0
 
-                # AlphaZero does NOT use entropy regularization
-                # Exploration comes from MCTS + Dirichlet noise, not from the loss
-                total_loss_batch = pi_loss + v_loss
+                for batch_idx in range(0, len(epoch_examples), batch_size):
+                    batch = epoch_examples[batch_idx:batch_idx + batch_size]
 
-                # Backward pass
-                self.optimizer.zero_grad()
-                total_loss_batch.backward()
-                self.optimizer.step()
+                    # Convert batch to tensors
+                    # MEMORY OPTIMIZATION: examples now store state arrays, not board objects
+                    state_arrays, target_pis, target_vs = zip(*batch)
 
-                # Accumulate stats
-                total_loss += total_loss_batch.item()
-                total_pi_loss += pi_loss.item()
-                total_v_loss += v_loss.item()
-                num_batches += 1
+                    # Build batched graph input with correct board_size
+                    graph_builder = AbaloneGraphBuilder(board_size=board_size)
 
-                # MEMORY OPTIMIZATION: Clear batch data to free memory
-                del graph_data, graph_input, target_pis, target_vs, out_pi, out_v, total_loss_batch
-                if batch_idx % 10 == 0:  # Periodic cleanup
-                    gc.collect()
-                    if torch.cuda.is_available():
-                        torch.cuda.empty_cache()
+                    # Use graph_builder's batch method for proper PyG batching with global node
+                    states_array = np.array(state_arrays)  # Shape: [batch_size, 9, num_positions]
+                    graph_data = graph_builder.batch_state_to_graph_with_global_node(states_array)
 
-            # Print and log epoch stats
-            if num_batches > 0:
-                avg_loss = total_loss / num_batches
-                avg_pi_loss = total_pi_loss / num_batches
-                avg_v_loss = total_v_loss / num_batches
-                print(f"    Loss: {avg_loss:.4f} (Policy: {avg_pi_loss:.4f}, Value: {avg_v_loss:.4f})")
+                    # graph_data is already a dict with correct keys
+                    graph_input = graph_data
 
-                # Log training metrics
-                if self.use_wandb:
-                    wandb.log({
-                        "train/total_loss": avg_loss,
-                        "train/policy_loss": avg_pi_loss,
-                        "train/value_loss": avg_v_loss,
-                        "train/epoch": epoch + 1,
-                    })
+                    # Move to device
+                    device = next(self.network.parameters()).device
+                    graph_input['node_features'] = graph_input['node_features'].to(device)
+                    graph_input['edge_index'] = graph_input['edge_index'].to(device)
+                    graph_input['edge_attr'] = graph_input['edge_attr'].to(device)
+                    graph_input['batch'] = graph_input['batch'].to(device)
+
+                    target_pis = torch.FloatTensor(np.array(target_pis)).to(device)
+                    target_vs = torch.FloatTensor(np.array(target_vs)).unsqueeze(1).to(device)
+
+                    # Forward pass - use shared_network to get both policy and value
+                    out_pi, out_v = self.network.shared_network(graph_input, return_value=True)
+
+                    # Compute losses
+                    # Note: out_pi is already a probability distribution (softmax applied in network)
+                    # So we use KL divergence instead of cross_entropy (which expects logits)
+                    # KL(target || pred) = sum(target * log(target/pred))
+                    # We minimize cross-entropy: -sum(target * log(pred)) which is equivalent
+                    pi_loss = -torch.sum(target_pis * torch.log(out_pi + 1e-8), dim=1).mean()
+                    v_loss = F.mse_loss(out_v, target_vs)
+
+                    # AlphaZero does NOT use entropy regularization
+                    # Exploration comes from MCTS + Dirichlet noise, not from the loss
+                    total_loss_batch = pi_loss + v_loss
+
+                    # Backward pass
+                    self.optimizer.zero_grad()
+                    total_loss_batch.backward()
+                    self.optimizer.step()
+
+                    # Accumulate stats
+                    total_loss += total_loss_batch.item()
+                    total_pi_loss += pi_loss.item()
+                    total_v_loss += v_loss.item()
+                    num_batches += 1
+
+                    # MEMORY OPTIMIZATION: Clear batch data to free memory
+                    del graph_data, graph_input, target_pis, target_vs, out_pi, out_v, total_loss_batch
+                    if batch_idx % 10 == 0:  # Periodic cleanup
+                        gc.collect()
+                        if torch.cuda.is_available():
+                            torch.cuda.empty_cache()
+
+                # Print and log epoch stats
+                if num_batches > 0:
+                    avg_loss = total_loss / num_batches
+                    avg_pi_loss = total_pi_loss / num_batches
+                    avg_v_loss = total_v_loss / num_batches
+                    print(f"      Loss: {avg_loss:.4f} (Policy: {avg_pi_loss:.4f}, Value: {avg_v_loss:.4f})")
+
+                    # Log training metrics per size
+                    if self.use_wandb:
+                        wandb.log({
+                            f"train/total_loss_size{board_size}": avg_loss,
+                            f"train/policy_loss_size{board_size}": avg_pi_loss,
+                            f"train/value_loss_size{board_size}": avg_v_loss,
+                            "train/epoch": epoch + 1,
+                        })
 
         # Sync weights from GPU to CPU network
         self.mcts_network.shared_network.load_state_dict(

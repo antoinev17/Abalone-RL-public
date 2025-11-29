@@ -11,7 +11,7 @@ import numpy as np
 from pathlib import Path
 
 
-def _compute_discounted_returns_worker(trainExamples, step_rewards, terminal_r, terminal_player, gamma):
+def _compute_discounted_returns_worker(trainExamples, step_rewards, terminal_r, terminal_player, gamma, board_size):
     """
     Compute returns incorporating step rewards and terminal outcome (same logic as trainer).
 
@@ -31,9 +31,10 @@ def _compute_discounted_returns_worker(trainExamples, step_rewards, terminal_r, 
         terminal_r: Terminal outcome
         terminal_player: Player perspective for terminal outcome
         gamma: Discount factor (NOT USED - kept for compatibility)
+        board_size: Size of the board (for multi-size training)
 
     Returns:
-        List of (state, policy, value) tuples
+        List of (state, policy, value, board_size) tuples
     """
     result = []
     num_steps = len(trainExamples)
@@ -57,7 +58,7 @@ def _compute_discounted_returns_worker(trainExamples, step_rewards, terminal_r, 
         terminal_value = terminal_r * ((-1) ** (player != terminal_player))
         total_value = step_reward_sum + terminal_value
 
-        result.append((state, policy, total_value))
+        result.append((state, policy, total_value, board_size))
 
     return result
 
@@ -195,7 +196,7 @@ def self_play_worker(worker_id, model_state_dict, args, num_episodes, result_que
                 pi = mcts.getActionProb(canonical_board, temp=temp)
 
                 # Check resignation if enabled (after a few moves to avoid early resignations)
-                if resignation_enabled and episode_step > 10:
+                if resignation_enabled and episode_step > 30:
                     # Get value prediction from network
                     graph_builder = AbaloneGraphBuilder(board_size=board_size)
                     state_array = canonical_board.get_state()
@@ -219,11 +220,11 @@ def self_play_worker(worker_id, model_state_dict, args, num_episodes, result_que
                         # Assign values to all examples
                         if use_intermediate_rewards:
                             result = _compute_discounted_returns_worker(
-                                trainExamples, step_rewards, r, current_player, reward_discount
+                                trainExamples, step_rewards, r, current_player, reward_discount, board_size
                             )
                         else:
                             result = [
-                                (x[0], x[2], r * ((-1) ** (x[1] != current_player)))
+                                (x[0], x[2], r * ((-1) ** (x[1] != current_player)), board_size)
                                 for x in trainExamples
                             ]
                         all_examples.extend(result)
@@ -276,12 +277,12 @@ def self_play_worker(worker_id, model_state_dict, args, num_episodes, result_que
                     if use_intermediate_rewards:
                         # Compute discounted returns
                         result = _compute_discounted_returns_worker(
-                            trainExamples, step_rewards, r, current_player, reward_discount
+                            trainExamples, step_rewards, r, current_player, reward_discount, board_size
                         )
                     else:
                         # Standard AlphaZero: only terminal outcome
                         result = [
-                            (x[0], x[2], r * ((-1) ** (x[1] != current_player)))
+                            (x[0], x[2], r * ((-1) ** (x[1] != current_player)), board_size)
                             for x in trainExamples
                         ]
                     all_examples.extend(result)
@@ -307,10 +308,10 @@ def self_play_worker(worker_id, model_state_dict, args, num_episodes, result_que
                 else:
                     if use_intermediate_rewards:
                         result = _compute_discounted_returns_worker(
-                            trainExamples, step_rewards, 0, current_player, reward_discount
+                            trainExamples, step_rewards, 0, current_player, reward_discount, board_size
                         )
                     else:
-                        result = [(x[0], x[2], 0) for x in trainExamples]
+                        result = [(x[0], x[2], 0, board_size) for x in trainExamples]
                     all_examples.extend(result)
                     print(f"Worker {worker_id}: Episode {ep_idx+1}/{num_episodes} timeout ({episode_step} moves)")
 
