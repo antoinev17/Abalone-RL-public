@@ -87,6 +87,7 @@ def self_play_worker(worker_id, model_state_dict, args, num_episodes, result_que
         from src.mcts.mcts import MCTS
         from src.mcts.abalone_game import AbaloneGame
         from src.models.scalable_alphazero_gnn import create_scalable_alphazero_networks
+        from src.models.graph_builder import AbaloneGraphBuilder
         from src.environment.board import AbaloneBoard
 
         # Set worker-specific seed for reproducibility
@@ -196,9 +197,6 @@ def self_play_worker(worker_id, model_state_dict, args, num_episodes, result_que
                 # Check resignation if enabled (after a few moves to avoid early resignations)
                 if resignation_enabled and episode_step > 10:
                     # Get value prediction from network
-                    import torch
-                    from src.models.graph_builder import AbaloneGraphBuilder
-
                     graph_builder = AbaloneGraphBuilder(board_size=board_size)
                     state_array = canonical_board.get_state_array()
                     graph_data = graph_builder.state_to_graph_with_global_node(state_array)
