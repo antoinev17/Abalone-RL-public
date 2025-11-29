@@ -203,7 +203,7 @@ def self_play_worker(worker_id, model_state_dict, args, num_episodes, result_que
 
                     with torch.no_grad():
                         graph_input = {
-                            'node_features': graph_data['node_features'].unsqueeze(0).to('cpu'),
+                            'node_features': graph_data['node_features'].to('cpu'),
                             'edge_index': graph_data['edge_index'].to('cpu'),
                             'edge_attr': graph_data['edge_attr'].to('cpu'),
                             'batch': torch.zeros(graph_data['node_features'].shape[0], dtype=torch.long).to('cpu')
