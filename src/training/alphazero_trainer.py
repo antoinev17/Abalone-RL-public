@@ -639,7 +639,9 @@ class AlphaZeroTrainer:
 
             if accept_new:
                 print("Accepting new model")
-                self.saveCheckpoint(folder=self.checkpoint_folder, filename=f'checkpoint_{iteration}.pth.tar')
+                if self.current_iteration % 10 ==0:
+                    # Only save every 10 iterations to reduce disk usage
+                    self.saveCheckpoint(folder=self.checkpoint_folder, filename=f'checkpoint_{iteration}.pth.tar')
                 self.saveCheckpoint(folder=self.checkpoint_folder, filename='best.pth.tar')
             else:
                 print("Rejecting new model - reverting to previous")
