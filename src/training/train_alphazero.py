@@ -367,11 +367,11 @@ if __name__ == "__main__":
                        help='Number of training iterations (default: 100)')
     parser.add_argument('--num_eps', type=int, default=24,
                        help='Number of self-play episodes per iteration (default: 10)')
-    parser.add_argument('--num_sims', type=int, default=50,
+    parser.add_argument('--num_sims', type=int, default=250,
                        help='Number of MCTS simulations per move (default: 50)')
-    parser.add_argument('--arena_compare', type=int, default=5,
+    parser.add_argument('--arena_compare', type=int, default=0,
                        help='Number of arena games for model comparison (default: 5)')
-    parser.add_argument('--max_moves', type=int, default=200,
+    parser.add_argument('--max_moves', type=int, default=350,
                        help='Maximum moves per game (prevent infinite games) (default: 200)')
 
     # MCTS hyperparameters
@@ -385,10 +385,10 @@ if __name__ == "__main__":
     # Exploration with Dirichlet noise
     parser.add_argument('--dirichlet_epsilon', type=float, default=0.25,
                        help='Dirichlet noise weight for exploration (0=no noise, 0.25=AlphaGo Zero default)')
-    parser.add_argument('--dirichlet_alpha', type=float, default=0.5,
-                       help='Dirichlet noise concentration parameter (default: 0.4)')
-    parser.add_argument('--max_depth', type=int, default=500,
-                       help='Maximum MCTS search depth to prevent infinite recursion (default: 500)')
+    parser.add_argument('--dirichlet_alpha', type=float, default=0.25,
+                       help='Dirichlet noise concentration parameter (default: 0.25)')
+    parser.add_argument('--max_depth', type=int, default=50,
+                       help='Maximum MCTS search depth to prevent infinite recursion (default: 50)')
 
     # Intermediate rewards
     parser.add_argument('--use_intermediate_rewards', action='store_true',
@@ -416,7 +416,7 @@ if __name__ == "__main__":
                        help='Random seed for reproducibility (default: None = random)')
 
     # Training parameters
-    parser.add_argument('--lr', type=float, default=0.01,
+    parser.add_argument('--lr', type=float, default=0.0001,
                        help='Learning rate (default: 0.01)')
     parser.add_argument('--batch_size', type=int, default=256,
                        help='Training batch size (default: 256)')
@@ -424,7 +424,7 @@ if __name__ == "__main__":
                        help='Training epochs per iteration (default: 5)')
 
     # Buffer parameters (MEMORY OPTIMIZED - reduce data storage)
-    parser.add_argument('--num_iters_history', type=int, default=10,
+    parser.add_argument('--num_iters_history', type=int, default=6,
                        help='Number of iterations of examples to keep (default: 10)')
     parser.add_argument('--max_train_samples', type=int, default=32768,
                        help='Max samples per training iteration (default: 32768)')
@@ -434,7 +434,7 @@ if __name__ == "__main__":
     # GNN architecture
     parser.add_argument('--hidden_dim', type=int, default=256,
                        help='Hidden dimension for GNN (default: 256)')
-    parser.add_argument('--num_layers', type=int, default=3,
+    parser.add_argument('--num_layers', type=int, default=5,
                        help='Number of GNN layers (default: 3)')
     parser.add_argument('--dropout', type=float, default=0.1,
                        help='Dropout rate (default: 0.1)')

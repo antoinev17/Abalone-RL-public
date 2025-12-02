@@ -462,7 +462,7 @@ class AlphaZeroTrainer:
                 if self.curriculum:
                     # Multi-size training: execute self-play on each size
                     episodes_per_size = self.curriculum.get_episodes_per_size(
-                        i, self.args.get('numEps', 100)
+                        iteration, self.args.get('numEps', 100)
                     )
                     print(f"\n  Multi-size self-play distribution:")
                     for size, num_eps in sorted(episodes_per_size.items()):
@@ -513,25 +513,32 @@ class AlphaZeroTrainer:
                 # Data augmentation with symmetries
                 # MEMORY OPTIMIZATION: Store lightweight state arrays instead of full board objects
                 # Handle both 3-tuple (old) and 4-tuple (new with board_size) formats
-                for example in episode_examples_all:
+                print(f"  Applying symmetries to {len(episode_examples_all)} examples...")
+
+                # Cache game instances by board size to avoid recreating
+                game_cache = {self.board_size: self.game}
+
+                for idx, example in enumerate(episode_examples_all):
+                    if idx > 0 and idx % 100 == 0:
+                        print(f"    Processed {idx}/{len(episode_examples_all)} examples...")
+
                     if len(example) == 4:
                         board, pi, v, board_size = example
                     else:
                         board, pi, v = example
                         board_size = self.board_size  # Backward compatibility
 
-                    # Get game instance for this board size
-                    if board_size != self.board_size:
-                        size_game = AbaloneGame(board_size=board_size)
-                    else:
-                        size_game = self.game
+                    # Get game instance for this board size (cached)
+                    if board_size not in game_cache:
+                        game_cache[board_size] = AbaloneGame(board_size=board_size)
+                    size_game = game_cache[board_size]
 
                     for sym_board, sym_pi in size_game.getSymmetries(board, pi):
                         # Convert board to lightweight numpy array
                         state_array = sym_board.get_state(fast_mode=True)
                         iterationTrainExamples.append((state_array, sym_pi, v, board_size))
 
-                print(f"  Parallel self-play complete ({len(iterationTrainExamples)} examples collected)")
+                print(f"  Data augmentation complete ({len(iterationTrainExamples)} examples with symmetries)")
 
             else:
                 # Sequential self-play
@@ -699,7 +706,8 @@ class AlphaZeroTrainer:
 
             if accept_new:
                 print("Accepting new model")
-                self.saveCheckpoint(folder=self.checkpoint_folder, filename=f'checkpoint_{iteration}.pth.tar')
+                if self.current_iteration %20 ==0:
+                    self.saveCheckpoint(folder=self.checkpoint_folder, filename=f'checkpoint_{iteration}.pth.tar')
                 self.saveCheckpoint(folder=self.checkpoint_folder, filename='best.pth.tar')
             else:
                 print("Rejecting new model - reverting to previous")
