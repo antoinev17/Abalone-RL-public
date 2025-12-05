@@ -10,9 +10,15 @@ Key optimizations:
 """
 
 import numpy as np
-from typing import Tuple, List, Optional, Dict
+from typing import Tuple, List, Optional, Dict, NamedTuple
 from numba import njit
 from src.utils.visualization import visualize_board
+
+
+class MoveRecord(NamedTuple):
+    """Record of cells changed by a move for efficient undo."""
+    positions: Tuple[int, ...]  # Positions that changed
+    old_values: Tuple[int, ...]  # Their old values
 from src.environment.geometric_actions import (
     SINGLE_MARBLE, INLINE_2, LATERAL_2_RIGHT, LATERAL_2_LEFT,
     INLINE_3, LATERAL_3_RIGHT, LATERAL_3_LEFT
@@ -589,6 +595,65 @@ class AbaloneBoard:
             )
 
         return success
+
+    def save_state(self) -> np.ndarray:
+        """
+        Save current board state for later restoration.
+
+        Returns:
+            Copy of the board array for use with unmake_move()
+        """
+        return self._board.copy()
+
+    def make_move_reversible(self, front_marble: int, move_direction: int, move_type: int) -> Optional[np.ndarray]:
+        """
+        Execute a move and return full board state for reversal.
+
+        Simple, correct implementation that saves full board state.
+        Still faster than copy() because we don't create a new AbaloneBoard object.
+
+        Args:
+            front_marble: Front marble cell index
+            move_direction: Direction of movement (0-5)
+            move_type: Type of move (0-6)
+
+        Returns:
+            Copy of board state before move, or None if move failed
+        """
+        # Save full board state
+        board_before = self._board.copy()
+
+        # Make the move
+        player = self._board[front_marble]
+        if player == 0:
+            return None
+
+        success = _make_move_geometric_jit(
+            self._board,
+            player,
+            front_marble,
+            move_direction,
+            move_type,
+            self._neighbors
+        )
+
+        if not success:
+            # Restore if failed
+            self._board[:] = board_before
+            return None
+
+        self._move_cache.clear()
+        return board_before
+
+    def unmake_move(self, board_state: np.ndarray) -> None:
+        """
+        Restore board to a previous state.
+
+        Args:
+            board_state: Board array from make_move_reversible()
+        """
+        self._board[:] = board_state
+        self._move_cache.clear()
 
     def get_state(self, fast_mode=False) -> np.ndarray:
         """
