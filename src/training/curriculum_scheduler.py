@@ -61,7 +61,7 @@ class CurriculumScheduler:
             small, large = self.board_sizes
             if iteration < 20:
                 # Focus on small board
-                result[small] = int(total_episodes * 0.7)
+                result[small] = int(total_episodes * 0.34)
                 result[large] = total_episodes - result[small]
             else:
                 # Equal distribution
@@ -71,13 +71,12 @@ class CurriculumScheduler:
             small, medium, large = self.board_sizes[0], self.board_sizes[1], self.board_sizes[-1]
             if iteration < 25:
                 # Phase 1: Small + medium boards only
-                result[small] = int(total_episodes * 0.6)
+                result[small] = int(total_episodes * 0.34)
                 result[medium] = total_episodes - result[small]
                 result[large] = 0
             elif iteration < 50:
                 # Phase 2: Add large boards
-                result[small] = int(total_episodes * 0.4)
-                result[medium] = int(total_episodes * 0.4)
+                result[medium] = int(total_episodes * 0.34)
                 result[large] = total_episodes - result[small] - result[medium]
             else:
                 result[large] = total_episodes

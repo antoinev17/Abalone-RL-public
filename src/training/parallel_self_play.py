@@ -10,59 +10,6 @@ import torch.multiprocessing as mp
 import numpy as np
 from pathlib import Path
 
-
-def _compute_discounted_returns_worker(trainExamples, step_rewards, terminal_r, terminal_player, gamma, board_size):
-    """
-    Compute returns incorporating step rewards and terminal outcome (same logic as trainer).
-
-    V(s_t) = sum(my future marble eliminations) + terminal_outcome
-
-    No discounting is applied since terminal outcome is not discounted.
-
-    Key design:
-    - Step rewards (marble eliminations) are NOT discounted
-    - Terminal outcome is NOT discounted (every move knows who won)
-    - Only include rewards from the SAME player's future moves (ignore opponent)
-    - Step rewards are bonuses on top of win/loss (they don't replace terminal)
-
-    Args:
-        trainExamples: List of [state, player, policy, None]
-        step_rewards: List of step rewards (one per move, from that player's perspective)
-        terminal_r: Terminal outcome
-        terminal_player: Player perspective for terminal outcome
-        gamma: Discount factor (NOT USED - kept for compatibility)
-        board_size: Size of the board (for multi-size training)
-
-    Returns:
-        List of (state, policy, value, board_size) tuples
-    """
-    result = []
-    num_steps = len(trainExamples)
-
-    for i in range(num_steps):
-        state, player, policy, _ = trainExamples[i]
-
-        # Accumulate only THIS player's future step rewards (NO discounting)
-        step_reward_sum = 0.0
-
-        # Add future step rewards: only from same player (ignore opponent)
-        for j in range(i, num_steps):
-            move_j_player = trainExamples[j][1]
-
-            # Only include rewards from same player
-            if move_j_player == player:
-                reward = step_rewards[j]
-                step_reward_sum += reward
-
-        # Add terminal outcome (NOT discounted - every move knows who won)
-        terminal_value = terminal_r * ((-1) ** (player != terminal_player))
-        total_value = step_reward_sum + terminal_value
-
-        result.append((state, policy, total_value, board_size))
-
-    return result
-
-
 def self_play_worker(worker_id, model_state_dict, args, num_episodes, result_queue):
     """
     Worker function for parallel self-play.
@@ -218,15 +165,11 @@ def self_play_worker(worker_id, model_state_dict, args, num_episodes, result_que
                         r = -1  # Current player loses
 
                         # Assign values to all examples
-                        if use_intermediate_rewards:
-                            result = _compute_discounted_returns_worker(
-                                trainExamples, step_rewards, r, current_player, reward_discount, board_size
-                            )
-                        else:
-                            result = [
-                                (x[0], x[2], r * ((-1) ** (x[1] != current_player)), board_size)
-                                for x in trainExamples
-                            ]
+
+                        result = [
+                            (x[0], x[2], r * ((-1) ** (x[1] != current_player)), board_size)
+                            for x in trainExamples
+                        ]
                         all_examples.extend(result)
 
                         # Track outcome
@@ -274,17 +217,12 @@ def self_play_worker(worker_id, model_state_dict, args, num_episodes, result_que
 
                 if r != 0:
                     # Game ended - assign values to all examples
-                    if use_intermediate_rewards:
-                        # Compute discounted returns
-                        result = _compute_discounted_returns_worker(
-                            trainExamples, step_rewards, r, current_player, reward_discount, board_size
-                        )
-                    else:
-                        # Standard AlphaZero: only terminal outcome
-                        result = [
-                            (x[0], x[2], r * ((-1) ** (x[1] != current_player)), board_size)
-                            for x in trainExamples
-                        ]
+
+                    # Standard AlphaZero: only terminal outcome
+                    result = [
+                        (x[0], x[2], r * ((-1) ** (x[1] != current_player)), board_size)
+                        for x in trainExamples
+                    ]
                     all_examples.extend(result)
                     # r is from current_player's perspective: r=1 means current_player won
                     winner = current_player if r == 1 else (3 - current_player)
@@ -306,12 +244,7 @@ def self_play_worker(worker_id, model_state_dict, args, num_episodes, result_que
                     print(f"Worker {worker_id}: Episode {ep_idx+1}/{num_episodes} timeout ({episode_step} moves) - SKIPPING")
                     # Don't add any examples from draws
                 else:
-                    if use_intermediate_rewards:
-                        result = _compute_discounted_returns_worker(
-                            trainExamples, step_rewards, 0, current_player, reward_discount, board_size
-                        )
-                    else:
-                        result = [(x[0], x[2], 0, board_size) for x in trainExamples]
+                    result = [(x[0], x[2], 0, board_size) for x in trainExamples]
                     all_examples.extend(result)
                     print(f"Worker {worker_id}: Episode {ep_idx+1}/{num_episodes} timeout ({episode_step} moves)")
 
@@ -358,10 +291,8 @@ def parallel_self_play(network, args, num_episodes, num_workers=4):
     cpu_count = os.cpu_count() or 1
 
     print(f"\n{'='*60}")
-    print(f"Parallel Self-Play: {num_workers} workers, {num_episodes} episodes")
+    print(f"Parallel Self-Play: {num_episodes} episodes")
     print(f"Available CPUs: {cpu_count}")
-    if num_workers > cpu_count:
-        print(f"WARNING: More workers ({num_workers}) than CPUs ({cpu_count}) - expect slowdown!")
     print(f"{'='*60}")
 
     # Move network to CPU and get state dict for sharing
@@ -376,22 +307,34 @@ def parallel_self_play(network, args, num_episodes, num_workers=4):
     episodes_per_worker = num_episodes // num_workers
     extra_episodes = num_episodes % num_workers
 
-    print(f"\nDistribution:")
+    # Calculate distribution and identify active workers
+    worker_distribution = []
     for worker_id in range(num_workers):
         worker_episodes = episodes_per_worker + (1 if worker_id < extra_episodes else 0)
+        if worker_episodes > 0:
+            worker_distribution.append((worker_id, worker_episodes))
+
+    # Adjust num_workers to actual number needed
+    active_workers = len(worker_distribution)
+
+    print(f"\nDistribution:")
+    print(f"  Total workers available: {num_workers}")
+    print(f"  Active workers needed: {active_workers}")
+    for worker_id, worker_episodes in worker_distribution:
         print(f"  Worker {worker_id}: {worker_episodes} episodes")
+
+    if active_workers < num_workers:
+        print(f"  Skipping {num_workers - active_workers} workers with 0 episodes")
 
     # Create result queue
     mp.set_start_method('spawn', force=True)
     result_queue = mp.Queue()
 
-    # Create worker processes
-    print(f"\nStarting workers...")
+    # Create worker processes (only for workers with episodes)
+    print(f"\nStarting {active_workers} workers...")
     start_time = time.time()
     processes = []
-    for worker_id in range(num_workers):
-        worker_episodes = episodes_per_worker + (1 if worker_id < extra_episodes else 0)
-
+    for worker_id, worker_episodes in worker_distribution:
         p = mp.Process(
             target=self_play_worker,
             args=(worker_id, model_state_dict, args, worker_episodes, result_queue)
@@ -407,7 +350,7 @@ def parallel_self_play(network, args, num_episodes, num_workers=4):
     completed_workers = 0
     errors = []
 
-    for _ in range(num_workers):
+    for _ in range(active_workers):
         try:
             # Add timeout to detect hung workers (30 minutes per worker)
             result = result_queue.get(timeout=2700)
@@ -422,9 +365,9 @@ def parallel_self_play(network, args, num_episodes, num_workers=4):
             if 'error' in result:
                 error_msg = result['error']
                 errors.append(f"Worker {result['worker_id']}: {error_msg}")
-                print(f"  [{completed_workers}/{num_workers}] Worker {result['worker_id']} FAILED: {error_msg}")
+                print(f"  [{completed_workers}/{active_workers}] Worker {result['worker_id']} FAILED: {error_msg}")
             else:
-                print(f"  [{completed_workers}/{num_workers}] Worker {result['worker_id']} completed "
+                print(f"  [{completed_workers}/{active_workers}] Worker {result['worker_id']} completed "
                       f"({len(result['examples'])} examples, {elapsed:.1f}s elapsed)")
         except Exception as e:
             print(f"  ERROR: Failed to get result from worker: {e}")

@@ -179,30 +179,12 @@ class AbaloneEnv(gym.Env):
         config = size_to_config[self.board.size]
 
         # Game ends if either player has fewer than threshold marbles
-        if black_count < config['threshold']:
+        if black_count <= config['threshold']:
             return True, 2  # White wins
-        elif white_count < config['threshold']:
+        elif white_count <= config['threshold']:
             return True, 1  # Black wins
-            
-        # Check if either player has no valid moves
-        black_moves = self.board.get_valid_moves(1)
-        white_moves = self.board.get_valid_moves(2)
-
-        # Only end the game if both players have no valid moves
-        has_black_moves = np.any(black_moves)
-        has_white_moves = np.any(white_moves)
-
-        if not has_black_moves and not has_white_moves:
-            # If both players have no moves, winner is player with more marbles
-            if black_count > white_count:
-                return True, 1
-            elif white_count > black_count:
-                return True, 2
-            else:
-                return True, None  # True draw
-
-        # Continue game if at least one player has valid moves
-        return False, None
+        
+        return False, None  # Game continues
     
     def _calculate_reward(self, done):
         """Calculate the reward for the current state."""

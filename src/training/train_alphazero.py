@@ -50,15 +50,14 @@ def train_alphazero(
     num_sims=50,
     cpuct=1.0,
     temp_threshold=15,
-    update_threshold=0.6,
-    arena_compare=40,
     num_iters_history=20,
     max_train_samples=None,
-    resample_between_epochs=False,
     max_moves=500,
     lr=0.001,
+    weight_decay=1e-4,
     batch_size=64,
     epochs=10,
+    min_coverage_ratio=1.0,
     checkpoint_dir='checkpoints_alphazero',
     load_checkpoint=None,
     clear_history=False,
@@ -85,6 +84,8 @@ def train_alphazero(
     curriculum='progressive',
     num_workers=None,
     seed=None,
+    # Evaluation
+    eval_frequency=10,
 ):
     """
     Train AlphaZero agent for Abalone.
@@ -96,8 +97,6 @@ def train_alphazero(
         num_sims: Number of MCTS simulations per move
         cpuct: PUCT exploration constant (higher = more exploration)
         temp_threshold: Move number to switch from temp=1 to temp=0
-        update_threshold: Win rate threshold to accept new model
-        arena_compare: Number of arena games for model comparison
         max_queue_length: Maximum training examples to keep in buffer
         num_iters_history: Number of iterations of examples to keep
         max_moves: Maximum moves per game (prevent infinite games)
@@ -142,11 +141,11 @@ def train_alphazero(
     print(f"  Iterations: {num_iters}")
     print(f"  Episodes per iteration: {num_eps}")
     print(f"  MCTS simulations per move: {num_sims}")
-    print(f"  Arena comparison games: {arena_compare}")
     print(f"  Max moves per game: {max_moves}")
     print(f"  Max train samples: {max_train_samples if max_train_samples else 'All'}")
     print(f"  Parallel workers: {num_workers if num_workers else 'Sequential'}")
     print(f"  Wandb logging: {use_wandb}")
+    print(f"  Eval frequency: every {eval_frequency} iterations")
 
     print(f"\nGNN Architecture:")
     print(f"  Hidden dim: {hidden_dim}")
@@ -156,16 +155,14 @@ def train_alphazero(
 
     print(f"\nHyperparameters:")
     print(f"  Learning rate: {lr}")
+    print(f"  Weight decay (L2): {weight_decay}")
     print(f"  Batch size: {batch_size}")
-    print(f"  Epochs per iteration: {epochs}")
+    print(f"  Base epochs per iteration: {epochs}")
+    print(f"  Min coverage ratio: {min_coverage_ratio}x (epochs auto-adjust)")
     print(f"  CPUCT: {cpuct}")
     print(f"  Temperature threshold: {temp_threshold}")
-    print(f"  Update threshold: {update_threshold}")
     print(f"  Dirichlet epsilon: {dirichlet_epsilon}")
     print(f"  Dirichlet alpha: {dirichlet_alpha}")
-    print(f"  Use intermediate rewards: {use_intermediate_rewards}")
-    if use_intermediate_rewards:
-        print(f"  Reward discount (γ): {reward_discount}")
     print("="*60 + "\n")
 
     # Create checkpoint directory
@@ -236,10 +233,8 @@ def train_alphazero(
         'numIters': num_iters,
         'numEps': num_eps,
         'tempThreshold': temp_threshold,
-        'updateThreshold': update_threshold,
         'numItersForTrainExamplesHistory': num_iters_history,
         'max_train_samples': max_train_samples,
-        'resample_between_epochs': resample_between_epochs,
 
         # MCTS
         'numMCTSSims': num_sims,
@@ -262,13 +257,12 @@ def train_alphazero(
         # Reproducibility
         'seed': seed,
 
-        # Arena
-        'arenaCompare': arena_compare,
-
         # Neural network training
         'lr': lr,
+        'weight_decay': weight_decay,
         'batch_size': batch_size,
         'epochs': epochs,
+        'min_coverage_ratio': min_coverage_ratio,
 
         # Network architecture
         'hidden_dim': hidden_dim,
@@ -278,6 +272,9 @@ def train_alphazero(
 
         # Checkpointing
         'checkpoint': str(checkpoint_path),
+
+        # Evaluation
+        'eval_frequency': eval_frequency,
 
         # Other
         'maxMoves': max_moves,
@@ -369,8 +366,6 @@ if __name__ == "__main__":
                        help='Number of self-play episodes per iteration (default: 10)')
     parser.add_argument('--num_sims', type=int, default=250,
                        help='Number of MCTS simulations per move (default: 50)')
-    parser.add_argument('--arena_compare', type=int, default=0,
-                       help='Number of arena games for model comparison (default: 5)')
     parser.add_argument('--max_moves', type=int, default=350,
                        help='Maximum moves per game (prevent infinite games) (default: 200)')
 
@@ -379,8 +374,6 @@ if __name__ == "__main__":
                        help='PUCT exploration constant (default: 1.0)')
     parser.add_argument('--temp_threshold', type=int, default=15,
                        help='Move number to switch from exploration to exploitation (default: 15)')
-    parser.add_argument('--update_threshold', type=float, default=0.6,
-                       help='Win rate threshold to accept new model (default: 0.5)')
 
     # Exploration with Dirichlet noise
     parser.add_argument('--dirichlet_epsilon', type=float, default=0.25,
@@ -390,11 +383,6 @@ if __name__ == "__main__":
     parser.add_argument('--max_depth', type=int, default=50,
                        help='Maximum MCTS search depth to prevent infinite recursion (default: 50)')
 
-    # Intermediate rewards
-    parser.add_argument('--use_intermediate_rewards', action='store_true',
-                       help='Use intermediate rewards (marble eliminations) in addition to terminal outcome')
-    parser.add_argument('--reward_discount', type=float, default=0.99,
-                       help='Discount factor for intermediate rewards (default: 0.99)')
     parser.add_argument('--skip_draws', action='store_true',
                        help='Skip draw games - do not include them in training data')
     parser.add_argument('--draw_penalty', type=float, default=0.0,
@@ -417,19 +405,21 @@ if __name__ == "__main__":
 
     # Training parameters
     parser.add_argument('--lr', type=float, default=0.0001,
-                       help='Learning rate (default: 0.01)')
+                       help='Learning rate (default: 0.0001)')
+    parser.add_argument('--weight_decay', type=float, default=1e-4,
+                       help='L2 regularization weight decay (default: 1e-4, AlphaGo Zero value)')
     parser.add_argument('--batch_size', type=int, default=256,
                        help='Training batch size (default: 256)')
     parser.add_argument('--epochs', type=int, default=5,
-                       help='Training epochs per iteration (default: 5)')
+                       help='Base training epochs per iteration (default: 5, auto-adjusts for coverage)')
+    parser.add_argument('--min_coverage_ratio', type=float, default=0.4,
+                       help='Minimum buffer coverage ratio (default: 0.4 = see 40% of buffer once)')
 
     # Buffer parameters (MEMORY OPTIMIZED - reduce data storage)
-    parser.add_argument('--num_iters_history', type=int, default=6,
+    parser.add_argument('--num_iters_history', type=int, default=5,
                        help='Number of iterations of examples to keep (default: 10)')
     parser.add_argument('--max_train_samples', type=int, default=32768,
                        help='Max samples per training iteration (default: 32768)')
-    parser.add_argument('--resample_between_epochs', action='store_true',
-                       help='Resample from buffer between each epoch for better data diversity')
 
     # GNN architecture
     parser.add_argument('--hidden_dim', type=int, default=256,
@@ -455,6 +445,10 @@ if __name__ == "__main__":
     parser.add_argument('--wandb', action='store_true',
                        help='Enable Weights & Biases logging')
 
+    # Evaluation parameters
+    parser.add_argument('--eval_frequency', type=int, default=10,
+                       help='Evaluate vs NegaMax and save checkpoint every N iterations (default: 10)')
+
     args = parser.parse_args()
 
     # Run training
@@ -465,15 +459,14 @@ if __name__ == "__main__":
         num_sims=args.num_sims,
         cpuct=args.cpuct,
         temp_threshold=args.temp_threshold,
-        update_threshold=args.update_threshold,
-        arena_compare=args.arena_compare,
         num_iters_history=args.num_iters_history,
         max_train_samples=args.max_train_samples,
-        resample_between_epochs=args.resample_between_epochs,
         max_moves=args.max_moves,
         lr=args.lr,
+        weight_decay=args.weight_decay,
         batch_size=args.batch_size,
         epochs=args.epochs,
+        min_coverage_ratio=args.min_coverage_ratio,
         checkpoint_dir=args.checkpoint_dir,
         load_checkpoint=args.load_checkpoint,
         clear_history=args.clear_history,
@@ -486,8 +479,6 @@ if __name__ == "__main__":
         dirichlet_epsilon=args.dirichlet_epsilon,
         dirichlet_alpha=args.dirichlet_alpha,
         max_depth=args.max_depth,
-        use_intermediate_rewards=args.use_intermediate_rewards,
-        reward_discount=args.reward_discount,
         skip_draws=args.skip_draws,
         draw_penalty=args.draw_penalty,
         resignation_enabled=args.resignation_enabled,
@@ -496,4 +487,5 @@ if __name__ == "__main__":
         curriculum=args.curriculum,
         num_workers=args.workers,
         seed=args.seed,
+        eval_frequency=args.eval_frequency,
     )

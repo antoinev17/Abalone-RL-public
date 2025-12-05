@@ -20,6 +20,7 @@ import gc
 
 from src.mcts.mcts import MCTS
 from src.mcts.abalone_game import AbaloneGame
+from src.agents.negamax_agent import NegaMaxAgent
 
 try:
     import wandb
@@ -146,7 +147,8 @@ class AlphaZeroTrainer:
 
         # Statistics tracking
         self.total_episodes = 0
-        self.total_steps = 0
+        self.total_steps = 0  # Self-play steps (moves in games)
+        self.total_training_steps = 0  # Training steps (mini-batch gradient updates)
         self.current_iteration = 0  # Track iteration number across saves/loads
 
     def _flip_action(self, action_idx):
@@ -167,62 +169,6 @@ class AlphaZeroTrainer:
         radius = {5: 2, 7: 3, 9: 4}[self.board_size]
         return AbaloneBoard.flip_action_for_player_2(action_idx, radius=radius)
 
-    def _compute_discounted_returns(self, trainExamples, step_rewards, terminal_r, terminal_player, gamma):
-        """
-        Compute returns incorporating step rewards and terminal outcome.
-
-        V(s_t) = sum(my future marble eliminations) + terminal_outcome
-
-        No discounting is applied since terminal outcome is not discounted.
-
-        Key design:
-        - Step rewards (marble eliminations) are NOT discounted
-        - Terminal outcome is NOT discounted (every move knows who won)
-        - Only include rewards from the SAME player's future moves (ignore opponent)
-        - Step rewards are bonuses on top of win/loss (they don't replace terminal)
-
-        This ensures:
-        - Early moves aren't blamed for eventual loss (terminal is always ±1 or 0)
-        - Marble eliminations give immediate positive signal
-        - The network learns which positions lead to wins (via terminal outcome)
-        - Consistent value scale (no discounting anywhere)
-
-        Args:
-            trainExamples: List of [state, player, policy, None]
-            step_rewards: List of step rewards (one per move, from that player's perspective)
-            terminal_r: Terminal outcome from terminal_player's perspective
-            terminal_player: Player perspective for terminal outcome
-            gamma: Discount factor (NOT USED - kept for compatibility)
-
-        Returns:
-            List of (state, policy, value) tuples
-        """
-        result = []
-        num_steps = len(trainExamples)
-
-        for i in range(num_steps):
-            state, player, policy, _ = trainExamples[i]
-
-            # Accumulate only THIS player's future step rewards (NO discounting)
-            step_reward_sum = 0.0
-
-            # Add future step rewards: only from same player (ignore opponent)
-            for j in range(i, num_steps):
-                move_j_player = trainExamples[j][1]
-
-                # Only include rewards from same player
-                if move_j_player == player:
-                    reward = step_rewards[j]
-                    step_reward_sum += reward
-
-            # Add terminal outcome (NOT discounted - every move knows who won)
-            terminal_value = terminal_r * ((-1) ** (player != terminal_player))
-            total_value = step_reward_sum + terminal_value
-
-            result.append((state, policy, total_value))
-
-        return result
-
     def executeEpisode(self):
         """
         Execute one episode of self-play using MCTS.
@@ -241,7 +187,6 @@ class AlphaZeroTrainer:
                 - v: Value (outcome + intermediate rewards if enabled)
         """
         trainExamples = []
-        step_rewards = []  # Track rewards for intermediate reward mode
 
         # Get initial board with random starting player (matches AbaloneEnv.reset())
         board, current_player = self.game.getInitBoardAndPlayer()
@@ -283,23 +228,8 @@ class AlphaZeroTrainer:
             # NOTE: With color-swap canonical form (no rotation), actions are valid
             # in both canonical and original space. No transformation needed.
 
-            # Calculate step reward if using intermediate rewards
-            step_reward = 0.0
-            if use_intermediate_rewards:
-                # Count opponent marbles before move
-                opponent = 3 - current_player
-                opponent_count_before = np.count_nonzero(board._board == opponent)
-
             # Execute action
             board, current_player = self.game.getNextState(board, current_player, action)
-
-            # Calculate step reward if using intermediate rewards
-            if use_intermediate_rewards:
-                opponent_count_after = np.count_nonzero(board._board == opponent)
-                marbles_eliminated = opponent_count_before - opponent_count_after
-                if marbles_eliminated > 0:
-                    step_reward = 0.15 * marbles_eliminated  # Match env reward
-                step_rewards.append(step_reward)
 
             # Check if game ended
             r = self.game.getGameEnded(board, current_player)
@@ -308,27 +238,21 @@ class AlphaZeroTrainer:
                 # Game over - assign values to all examples
                 # Value is from the perspective of the player who made that move
 
-                if use_intermediate_rewards:
-                    # Compute discounted returns with step rewards + terminal outcome
-                    result = self._compute_discounted_returns(
-                        trainExamples, step_rewards, r, current_player, reward_discount
+                # Standard AlphaZero: only terminal outcome
+                # r is from current_player's perspective (who just moved and ended the game)
+                # We need to assign values from the perspective of the player who made EACH move
+
+                # Determine who actually won in absolute terms
+                winner = current_player if r == 1 else (3 - current_player)
+
+                result = [
+                    (
+                        x[0],  # canonical board state
+                        x[2],  # MCTS policy
+                        1.0 if x[1] == winner else -1.0  # +1 if this player won, -1 if lost
                     )
-                else:
-                    # Standard AlphaZero: only terminal outcome
-                    # r is from current_player's perspective (who just moved and ended the game)
-                    # We need to assign values from the perspective of the player who made EACH move
-
-                    # Determine who actually won in absolute terms
-                    winner = current_player if r == 1 else (3 - current_player)
-
-                    result = [
-                        (
-                            x[0],  # canonical board state
-                            x[2],  # MCTS policy
-                            1.0 if x[1] == winner else -1.0  # +1 if this player won, -1 if lost
-                        )
-                        for x in trainExamples
-                    ]
+                    for x in trainExamples
+                ]
 
                 # Track statistics
                 self.total_episodes += 1
@@ -388,22 +312,17 @@ class AlphaZeroTrainer:
 
         # Include draw examples
         print()
-        if use_intermediate_rewards:
-            # Even for draws, include accumulated step rewards
-            result = self._compute_discounted_returns(
-                trainExamples, step_rewards, 0, current_player, reward_discount
+
+        # Standard AlphaZero: draw = draw_penalty (default 0)
+        draw_value = self.args.get('draw_penalty', 0.0)
+        result = [
+            (
+                x[0],  # canonical board state
+                x[2],  # MCTS policy
+                draw_value  # draw - use penalty value
             )
-        else:
-            # Standard AlphaZero: draw = draw_penalty (default 0)
-            draw_value = self.args.get('draw_penalty', 0.0)
-            result = [
-                (
-                    x[0],  # canonical board state
-                    x[2],  # MCTS policy
-                    draw_value  # draw - use penalty value
-                )
-                for x in trainExamples
-            ]
+            for x in trainExamples
+        ]
 
         if self.use_wandb:
             wandb.log({
@@ -609,56 +528,24 @@ class AlphaZeroTrainer:
             for e in self.trainExamplesHistory:
                 trainExamples.extend(e)
 
-            # Sample if we have more examples than max training samples AND not using resample_between_epochs
-            max_train_samples = self.args.get('max_train_samples', None)
-            resample_between_epochs = self.args.get('resample_between_epochs', False)
 
-            if resample_between_epochs and max_train_samples:
-                # Keep full buffer for resampling between epochs
-                print(f"\nTraining with resampling: {max_train_samples} samples/epoch from {len(trainExamples)} buffer...")
-                sampled_examples = None  # Will be sampled each epoch
-                full_buffer = trainExamples
-            elif max_train_samples and len(trainExamples) > max_train_samples:
-                # Traditional: sample once for all epochs
-                indices = np.random.choice(len(trainExamples), size=max_train_samples, replace=False)
-                sampled_examples = [trainExamples[i] for i in indices]
-                full_buffer = None
-                print(f"\nSampled {max_train_samples} from {len(self.trainExamplesHistory)} iterations of history...")
-            else:
-                # Use all examples
-                sampled_examples = trainExamples
-                full_buffer = None
-                print(f"\nTraining on {len(trainExamples)} examples...")
+            # Filter to only active sizes if using curriculum
+            if self.curriculum:
+                episodes_per_size = self.curriculum.get_episodes_per_size(
+                    iteration, self.args.get('numEps', 100)
+                )
+                active_sizes = [size for size, num_eps in episodes_per_size.items() if num_eps > 0]
 
-            # Save current network for comparison
-            self.saveCheckpoint(folder=self.checkpoint_folder, filename='temp.pth.tar')
+                print(f"\nFiltering training examples to active sizes: {active_sizes}")
+                original_count = len(trainExamples)
+                trainExamples = [ex for ex in trainExamples
+                                if (len(ex) == 4 and ex[3] in active_sizes) or
+                                   (len(ex) == 3 and self.board_size in active_sizes)]
+                print(f"  Kept {len(trainExamples)}/{original_count} examples from active sizes")
 
-            # Create CPU copies of networks for arena (faster inference)
-            from src.models.scalable_alphazero_gnn import create_scalable_alphazero_networks
-
-            # Previous network on CPU
-            prev_network_cpu, _ = create_scalable_alphazero_networks(
-                state_dim=(9, self.num_positions),
-                action_dim=self.action_dim,
-                hidden_dim=self.args.get('hidden_dim', 512),
-                num_layers=self.args.get('num_layers', 3),
-                dropout=self.args.get('dropout', 0.3),
-                edge_feature_dim=6,
-                mlp_layers=self.args.get('mlp_layers', 1),
-                device='cpu'
-            )
-            prev_network_cpu.shared_network.load_state_dict(self.network.shared_network.state_dict())
-            prev_network_cpu.eval()
-
-            prev_mcts = MCTS(self.game, prev_network_cpu.shared_network, self.args)
-
-            # Train network on examples
-            if resample_between_epochs:
-                # Pass full buffer for resampling between epochs
-                self.train(examples=sampled_examples if sampled_examples else full_buffer, full_buffer=full_buffer)
-            else:
-                # Traditional training
-                self.train(sampled_examples)
+            # Train network on examples (train() handles memory-efficient partitioning internally)
+            print(f"\nTraining on {len(trainExamples)} examples...")
+            self.train(trainExamples)
 
             # MEMORY OPTIMIZATION: Save count before deleting, then clear the flattened list
             # Note: trainExamplesHistory is preserved for next iteration
@@ -668,83 +555,65 @@ class AlphaZeroTrainer:
             if torch.cuda.is_available():
                 torch.cuda.empty_cache()
 
-            # New network on CPU for arena
-            new_network_cpu, _ = create_scalable_alphazero_networks(
-                state_dim=(9, self.num_positions),
-                action_dim=self.action_dim,
-                hidden_dim=self.args.get('hidden_dim', 512),
-                num_layers=self.args.get('num_layers', 3),
-                dropout=self.args.get('dropout', 0.3),
-                edge_feature_dim=6,
-                mlp_layers=self.args.get('mlp_layers', 1),
-                device='cpu'
-            )
-            new_network_cpu.shared_network.load_state_dict(self.network.shared_network.state_dict())
-            new_network_cpu.eval()
+            # Save checkpoint and evaluate vs NegaMax at specified frequency
+            eval_frequency = self.args.get('eval_frequency', 10)
+            negamax_results = None
 
-            new_mcts = MCTS(self.game, new_network_cpu.shared_network, self.args)
+            if iteration % eval_frequency == 0:
+                # Save numbered checkpoint
+                self.saveCheckpoint(folder=self.checkpoint_folder, filename=f'checkpoint_{iteration}.pth.tar')
 
-            # Evaluate new network vs previous
-            print("\nEvaluating new model...")
-            arena_wins, arena_losses, arena_draws = self.arena(
-                prev_mcts, new_mcts, self.args.get('arenaCompare', 40)
-            )
+                # Evaluate vs NegaMax
+                negamax_results = self.evaluate_vs_negamax(
+                    num_games=10,
+                    board_size=9,
+                    negamax_depth=3
+                )
 
-            print(f"Arena results (old model): {arena_wins} wins, {arena_losses} losses, {arena_draws} draws")
+            # Always save latest model
+            self.saveCheckpoint(folder=self.checkpoint_folder, filename='best.pth.tar')
 
-            # Accept new model if it's better
-            accept_threshold = self.args.get('updateThreshold', 0.6)
-            if arena_wins + arena_losses == 0:
-                print("No decisive games - keeping new model")
-                accept_new = True
-            else:
-                # Calculate new model's win rate (arena_losses = old model losses = new model wins)
-                new_win_rate = arena_losses / (arena_wins + arena_losses)
-                old_win_rate = arena_wins / (arena_wins + arena_losses)
-                print(f"New model win rate: {new_win_rate:.2%} (old model: {old_win_rate:.2%})")
-                accept_new = new_win_rate >= accept_threshold
-
-            if accept_new:
-                print("Accepting new model")
-                if self.current_iteration %20 ==0:
-                    self.saveCheckpoint(folder=self.checkpoint_folder, filename=f'checkpoint_{iteration}.pth.tar')
-                self.saveCheckpoint(folder=self.checkpoint_folder, filename='best.pth.tar')
-            else:
-                print("Rejecting new model - reverting to previous")
-                self.network.load_state_dict(prev_network_cpu.state_dict())
-                self.mcts = prev_mcts
-
-            # MEMORY OPTIMIZATION: Explicitly delete network copies and clear cache
-            del prev_network_cpu, new_network_cpu, prev_mcts, new_mcts
-            gc.collect()
-            if torch.cuda.is_available():
-                torch.cuda.empty_cache()
-
-            # Log iteration summary
+            # Log iteration summary (using training steps as x-axis)
             if self.use_wandb:
-                total_decisive = arena_wins + arena_losses
-                final_win_rate = arena_wins / total_decisive if total_decisive > 0 else 0.5
-
                 # Calculate self-play statistics
                 total_selfplay = iteration_outcomes['p1_wins'] + iteration_outcomes['p2_wins'] + iteration_outcomes['draws']
                 starting_player_winrate = iteration_outcomes['p1_wins'] / total_selfplay if total_selfplay > 0 else 0.0
 
-                wandb.log({
+                log_dict = {
                     "iteration/number": iteration,
                     "iteration/training_examples": num_train_examples,
                     "iteration/examples_this_iter": len(iterationTrainExamples),
-                    "iteration/model_accepted": 1 if accept_new else 0,
+                    "iteration/total_training_steps": self.total_training_steps,
                     "selfplay/starting_player_wins": iteration_outcomes['p1_wins'],
                     "selfplay/non_starting_player_wins": iteration_outcomes['p2_wins'],
                     "selfplay/draws": iteration_outcomes['draws'],
                     "selfplay/total_games": total_selfplay,
                     "selfplay/starting_player_winrate": starting_player_winrate,
-                    "arena/win_rate": final_win_rate,
-                })
+                }
 
-    def train(self, examples, full_buffer=None):
+                # Add NegaMax evaluation results if available
+                if negamax_results:
+                    total_negamax = negamax_results['alphazero_wins'] + negamax_results['negamax_wins']
+                    negamax_winrate = negamax_results['alphazero_wins'] / total_negamax if total_negamax > 0 else 0.5
+                    log_dict.update({
+                        "eval_negamax/alphazero_wins": negamax_results['alphazero_wins'],
+                        "eval_negamax/negamax_wins": negamax_results['negamax_wins'],
+                        "eval_negamax/draws": negamax_results['draws'],
+                        "eval_negamax/alphazero_winrate": negamax_winrate,
+                    })
+
+                # Log iteration summary at current training step
+                wandb.log(log_dict, step=self.total_training_steps)
+
+    def train(self, examples):
         """
-        Train neural network on examples with size-grouped batching.
+        Train neural network on examples with size-grouped batching and memory-efficient partitioning.
+
+        Uses index-based shuffling and partitioning to ensure full buffer coverage while
+        respecting memory constraints. Automatically calculates epochs to achieve target
+        coverage ratio.
+
+        Logs training metrics per mini-batch step (aligned with AlphaZero paper).
 
         Args:
             examples: List of (state_array, pi, v, board_size) tuples
@@ -752,22 +621,17 @@ class AlphaZeroTrainer:
                 - pi: Target policy (MCTS visit counts)
                 - v: Target value (game outcome)
                 - board_size: Size of board (for multi-size training)
-            full_buffer: Optional full training buffer for resampling between epochs
-                If provided, will sample max_train_samples from this buffer each epoch
         """
         from src.models.graph_builder import AbaloneGraphBuilder
 
         self.network.train()
 
         batch_size = self.args.get('batch_size', 64)
-        epochs = self.args.get('epochs', 10)
-        resample_between_epochs = self.args.get('resample_between_epochs', False)
         max_train_samples = self.args.get('max_train_samples', None)
 
         # Group examples by board size for size-homogeneous batching
         print("\n  Grouping examples by board size...")
         examples_by_size = {}
-        full_buffer_by_size = {}
 
         for example in examples:
             if len(example) == 4:
@@ -781,18 +645,6 @@ class AlphaZeroTrainer:
                 examples_by_size[size] = []
             examples_by_size[size].append((state, pi, v))
 
-        if full_buffer:
-            for example in full_buffer:
-                if len(example) == 4:
-                    state, pi, v, size = example
-                else:
-                    state, pi, v = example
-                    size = self.board_size
-
-                if size not in full_buffer_by_size:
-                    full_buffer_by_size[size] = []
-                full_buffer_by_size[size].append((state, pi, v))
-
         # Print distribution
         for size in sorted(examples_by_size.keys()):
             print(f"    {size}×{size}: {len(examples_by_size[size])} examples")
@@ -800,31 +652,59 @@ class AlphaZeroTrainer:
         # Train on each size group separately (maintains homogeneous batches)
         for board_size in sorted(examples_by_size.keys()):
             size_examples = examples_by_size[board_size]
-            size_full_buffer = full_buffer_by_size.get(board_size, None)
 
             print(f"\n  Training on {board_size}×{board_size} boards ({len(size_examples)} examples):")
 
-            # Determine if we should resample for this size
-            should_resample = (resample_between_epochs and
-                              size_full_buffer is not None and
-                              max_train_samples is not None and
-                              len(size_full_buffer) > max_train_samples)
+            # Calculate optimal epochs for full buffer coverage (memory efficient)
+            buffer_size = len(size_examples)
+            min_coverage_ratio = self.args.get('min_coverage_ratio', 1.0)
+            base_epochs = self.args.get('epochs', 10)
 
-            for epoch in range(epochs):
-                print(f"    Epoch {epoch + 1}/{epochs}")
+            if max_train_samples and buffer_size > max_train_samples:
+                # Memory constrained: partition buffer into chunks
+                # Calculate epochs needed to see buffer_size * coverage_ratio samples
+                min_epochs_for_coverage = int(np.ceil(buffer_size * min_coverage_ratio / max_train_samples))
+                actual_epochs = max(base_epochs, min_epochs_for_coverage)
+                chunk_size = max_train_samples
 
-                # Resample from full buffer if enabled
-                if should_resample:
-                    sample_size = min(max_train_samples, len(size_full_buffer))
-                    indices = np.random.choice(len(size_full_buffer), size=sample_size, replace=False)
-                    epoch_examples = [size_full_buffer[i] for i in indices]
-                    if epoch == 0:
-                        print(f"      Resampling {sample_size} examples from {len(size_full_buffer)} buffer each epoch")
-                else:
-                    epoch_examples = size_examples
+                # Shuffle indices once (memory efficient - only ~3MB for 400k indices)
+                indices = np.arange(buffer_size)
+                np.random.shuffle(indices)
 
-                # Shuffle examples
-                np.random.shuffle(epoch_examples)
+                print(f"    Memory-efficient training:")
+                print(f"      Buffer size: {buffer_size:,} examples")
+                print(f"      Chunk size: {chunk_size:,} examples/epoch")
+                print(f"      Coverage ratio: {min_coverage_ratio}x")
+                print(f"      Epochs: {actual_epochs} (base: {base_epochs}, required: {min_epochs_for_coverage})")
+            else:
+                # No memory constraint: use all examples
+                actual_epochs = base_epochs
+                indices = np.arange(buffer_size)
+                np.random.shuffle(indices)
+                chunk_size = buffer_size
+                print(f"    Training on full buffer ({buffer_size:,} examples) for {actual_epochs} epochs")
+
+            for epoch in range(actual_epochs):
+                print(f"    Epoch {epoch + 1}/{actual_epochs}")
+
+                # Get chunk indices for this epoch (non-overlapping partitions)
+                start = epoch * chunk_size
+                end = min(start + chunk_size, buffer_size)
+
+                # Handle wrap-around if we need more coverage
+                if start >= buffer_size:
+                    # Reshuffle for additional passes
+                    np.random.shuffle(indices)
+                    start = 0
+                    end = min(chunk_size, buffer_size)
+
+                chunk_indices = indices[start:end]
+
+                # Materialize chunk examples (memory efficient - only load what we need)
+                epoch_examples = [size_examples[i] for i in chunk_indices]
+
+                if epoch == 0:
+                    print(f"      Chunk {epoch + 1}: {len(epoch_examples):,} examples (indices {start:,}-{end:,})")
 
                 # Mini-batch training
                 total_loss = 0
@@ -879,11 +759,23 @@ class AlphaZeroTrainer:
                     total_loss_batch.backward()
                     self.optimizer.step()
 
-                    # Accumulate stats
+                    # Increment training step counter (each mini-batch = 1 step)
+                    self.total_training_steps += 1
+
+                    # Accumulate stats for epoch summary
                     total_loss += total_loss_batch.item()
                     total_pi_loss += pi_loss.item()
                     total_v_loss += v_loss.item()
                     num_batches += 1
+
+                    # Log training metrics per step (like AlphaZero paper)
+                    if self.use_wandb:
+                        wandb.log({
+                            f"train/total_loss_size{board_size}": total_loss_batch.item(),
+                            f"train/policy_loss_size{board_size}": pi_loss.item(),
+                            f"train/value_loss_size{board_size}": v_loss.item(),
+                            "train/training_step": self.total_training_steps,
+                        }, step=self.total_training_steps)
 
                     # MEMORY OPTIMIZATION: Clear batch data to free memory
                     del graph_data, graph_input, target_pis, target_vs, out_pi, out_v, total_loss_batch
@@ -892,21 +784,13 @@ class AlphaZeroTrainer:
                         if torch.cuda.is_available():
                             torch.cuda.empty_cache()
 
-                # Print and log epoch stats
+                # Print epoch summary
                 if num_batches > 0:
                     avg_loss = total_loss / num_batches
                     avg_pi_loss = total_pi_loss / num_batches
                     avg_v_loss = total_v_loss / num_batches
-                    print(f"      Loss: {avg_loss:.4f} (Policy: {avg_pi_loss:.4f}, Value: {avg_v_loss:.4f})")
-
-                    # Log training metrics per size
-                    if self.use_wandb:
-                        wandb.log({
-                            f"train/total_loss_size{board_size}": avg_loss,
-                            f"train/policy_loss_size{board_size}": avg_pi_loss,
-                            f"train/value_loss_size{board_size}": avg_v_loss,
-                            "train/epoch": epoch + 1,
-                        })
+                    print(f"      Epoch complete - Avg loss: {avg_loss:.4f} (Policy: {avg_pi_loss:.4f}, Value: {avg_v_loss:.4f})")
+                    print(f"      Training steps: {self.total_training_steps:,} total")
 
         # Sync weights from GPU to CPU network
         self.mcts_network.shared_network.load_state_dict(
@@ -1048,6 +932,153 @@ class AlphaZeroTrainer:
         print(f"    Arena game timed out at {max_moves} moves")
         return 0, None
 
+    def evaluate_vs_negamax(self, num_games=10, board_size=9, negamax_depth=2):
+        """
+        Evaluate AlphaZero agent against NegaMax baseline.
+
+        Args:
+            num_games: Number of games to play (default: 10)
+            board_size: Board size to use (default: 9)
+            negamax_depth: Search depth for NegaMax agent (default: 2)
+
+        Returns:
+            dict: Results with keys 'alphazero_wins', 'negamax_wins', 'draws'
+        """
+        print(f"\n{'='*60}")
+        print(f"Evaluating vs NegaMax (depth={negamax_depth}, board_size={board_size})")
+        print(f"{'='*60}")
+
+        # Create game instance for evaluation
+        eval_game = AbaloneGame(board_size=board_size)
+
+        # Create NegaMax agents for both players
+        negamax_p1 = NegaMaxAgent(player=1, board_size=board_size, search_depth=negamax_depth)
+        negamax_p2 = NegaMaxAgent(player=2, board_size=board_size, search_depth=negamax_depth)
+
+        # Create CPU network for AlphaZero evaluation
+        from src.models.scalable_alphazero_gnn import create_scalable_alphazero_networks
+        num_positions = {5: 19, 7: 37, 9: 61}[board_size]
+        action_dim = num_positions * 6 * 7
+
+        alphazero_net, _ = create_scalable_alphazero_networks(
+            state_dim=(9, num_positions),
+            action_dim=action_dim,
+            hidden_dim=self.args.get('hidden_dim', 512),
+            num_layers=self.args.get('num_layers', 3),
+            dropout=self.args.get('dropout', 0.3),
+            edge_feature_dim=6,
+            mlp_layers=self.args.get('mlp_layers', 1),
+            device='cpu'
+        )
+        alphazero_net.shared_network.load_state_dict(self.network.shared_network.state_dict())
+        alphazero_net.eval()
+
+        # Create MCTS for AlphaZero
+        alphazero_mcts = MCTS(eval_game, alphazero_net.shared_network, self.args)
+
+        results = {'alphazero_wins': 0, 'negamax_wins': 0, 'draws': 0}
+
+        for game_idx in range(num_games):
+            # Alternate who plays as player 1
+            if game_idx % 2 == 0:
+                # AlphaZero is player 1, NegaMax is player 2
+                winner = self._play_vs_negamax(
+                    alphazero_mcts, negamax_p2, eval_game,
+                    alphazero_player=1
+                )
+                if winner == 1:
+                    results['alphazero_wins'] += 1
+                elif winner == -1:
+                    results['negamax_wins'] += 1
+                else:
+                    results['draws'] += 1
+            else:
+                # NegaMax is player 1, AlphaZero is player 2
+                winner = self._play_vs_negamax(
+                    alphazero_mcts, negamax_p1, eval_game,
+                    alphazero_player=2
+                )
+                if winner == -1:
+                    results['alphazero_wins'] += 1
+                elif winner == 1:
+                    results['negamax_wins'] += 1
+                else:
+                    results['draws'] += 1
+
+            print(f"  Game {game_idx + 1}/{num_games}: "
+                  f"AlphaZero {results['alphazero_wins']}W - "
+                  f"NegaMax {results['negamax_wins']}W - "
+                  f"{results['draws']}D")
+
+        # Print final results
+        print(f"\n{'='*60}")
+        print(f"Evaluation vs NegaMax Complete")
+        print(f"{'='*60}")
+        print(f"  AlphaZero: {results['alphazero_wins']} wins")
+        print(f"  NegaMax:   {results['negamax_wins']} wins")
+        print(f"  Draws:     {results['draws']}")
+        total_decisive = results['alphazero_wins'] + results['negamax_wins']
+        if total_decisive > 0:
+            win_rate = results['alphazero_wins'] / total_decisive
+            print(f"  AlphaZero win rate: {win_rate:.1%}")
+        print(f"{'='*60}\n")
+
+        # Cleanup
+        del alphazero_net, alphazero_mcts
+        gc.collect()
+
+        return results
+
+    def _play_vs_negamax(self, alphazero_mcts, negamax_agent, game, alphazero_player):
+        """
+        Play one game between AlphaZero and NegaMax.
+
+        Args:
+            alphazero_mcts: MCTS instance for AlphaZero
+            negamax_agent: NegaMaxAgent instance
+            game: AbaloneGame instance
+            alphazero_player: Which player AlphaZero is (1 or 2)
+
+        Returns:
+            int: Game result (1 if player 1 wins, -1 if player 2 wins, 0 for draw)
+        """
+        # Get initial board with random starting player
+        board, current_player = game.getInitBoardAndPlayer()
+
+        move_count = 0
+        max_moves = self.args.get('maxMoves', 500)
+
+        while move_count < max_moves:
+            move_count += 1
+
+            # Get valid moves
+            valids = game.getValidMoves(game.getCanonicalForm(board, current_player), 1)
+
+            # Check if game is over
+            if valids.sum() == 0 or game.getGameEnded(board, current_player) != 0:
+                break
+
+            # Select action based on which agent's turn it is
+            if current_player == alphazero_player:
+                # AlphaZero's turn
+                canonical_board = game.getCanonicalForm(board, current_player)
+                pi = alphazero_mcts.getActionProb(canonical_board, temp=0)
+                action = np.argmax(pi)
+            else:
+                # NegaMax's turn
+                action = negamax_agent.select_action(board)
+                if action is None:
+                    # No valid moves - game over
+                    break
+
+            # Execute move
+            board, current_player = game.getNextState(board, current_player, action)
+
+        # Get game result
+        result = game.getGameEnded(board, 1)
+
+        return result
+
     def saveCheckpoint(self, folder, filename):
         """
         Save model checkpoint compatible with PPO format.
@@ -1064,6 +1095,7 @@ class AlphaZeroTrainer:
             'optimizer_state_dict': self.optimizer.state_dict(),
             'train_examples_history': self.trainExamplesHistory,
             'current_iteration': self.current_iteration,
+            'total_training_steps': self.total_training_steps,
         }
 
         torch.save(checkpoint, filepath)
@@ -1115,6 +1147,11 @@ class AlphaZeroTrainer:
         self.current_iteration = checkpoint.get('current_iteration', 0)
         if self.current_iteration > 0:
             print(f"  Resuming from iteration {self.current_iteration}")
+
+        # Load training steps counter if available
+        self.total_training_steps = checkpoint.get('total_training_steps', 0)
+        if self.total_training_steps > 0:
+            print(f"  Resuming from training step {self.total_training_steps}")
 
         # Update MCTS network to match loaded weights
         self.mcts_network.shared_network.load_state_dict(self.network.shared_network.state_dict())
