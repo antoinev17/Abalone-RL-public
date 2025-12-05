@@ -48,3 +48,6 @@ logs/
 # Jupyter
 .ipynb_checkpoints
 
+.DS_Store
+.DS_Store
+checkpoints_alphazero/interrupted.pth.tar
