@@ -12,6 +12,7 @@ downloads/
 tournaments/
 checkpoints/
 checkpoints_alphazero/
+archives/
 eggs/
 .eggs/
 lib/
