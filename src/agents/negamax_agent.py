@@ -19,13 +19,13 @@ class NegaMaxAgent:
     - Basic MiniMax (12x fewer nodes investigated at depth 4)
     - MCTS (won 6-1.9 balls on average with 10s time limit)
 
-    Evaluation function uses empirically tuned weights:
-    - Material (δ): 100.0
-    - Center proximity (σ): -0.3 (reduced from paper's -0.878)
-    - Cohesion (ω): 0.05 (reduced from paper's 0.143)
+    Evaluation function uses empirically tuned weights from the paper:
+    - Material (δ): 100.0 - difference in marble count
+    - Center proximity (σ): 0.878 - reward for being closer to center than opponent
+    - Cohesion (ω): 0.143 - reward for grouped marbles
 
-    Note: Original paper weights were too conservative (0.2 captures/game).
-    These reduced positional weights improve aggression to ~0.8 captures/game.
+    The σ (sigma) calculation: opp_avg_distance - my_avg_distance
+    Positive when opponent is farther from center, so positive weight rewards this.
     """
 
     def __init__(self,
@@ -33,8 +33,8 @@ class NegaMaxAgent:
                  board_size: int = 9,
                  search_depth: int = 2,
                  material_weight: float = 100.0,
-                 center_proximity_weight: float = -0.3,
-                 cohesion_weight: float = 0.05):
+                 center_proximity_weight: float = 0.878,
+                 cohesion_weight: float = 0.143):
         """Initialize the NegaMax agent.
 
         Args:
@@ -42,10 +42,11 @@ class NegaMaxAgent:
             board_size: Size of the board (5, 7, or 9)
             search_depth: Maximum search depth (paper used depth 2-4)
             material_weight: Weight for remaining balls difference (δ)
+                Default 100.0 from paper - heavily rewards capturing opponent marbles
             center_proximity_weight: Weight for average proximity to center (σ)
-                Default -0.3 provides better balance than paper's -0.878
+                Default 0.878 from paper - rewards being closer to center than opponent
             cohesion_weight: Weight for cohesion (ω)
-                Default 0.05 provides better balance than paper's 0.143
+                Default 0.143 from paper - rewards keeping marbles grouped together
         """
         self.player = player
         self.opponent = 3 - player
@@ -180,40 +181,51 @@ class NegaMaxAgent:
                  alpha: float, beta: float, player: int, color: int) -> float:
         """NegaMax algorithm with Alpha-Beta pruning.
 
+        The evaluation is always from self.player's perspective (the root player).
+        The 'color' parameter tracks sign flipping through the tree:
+        - color=1 when it's self.player's turn (maximize)
+        - color=-1 when it's opponent's turn (minimize, but we negate to maximize)
+
         Args:
             board_state: Current board state
             depth: Remaining search depth
             alpha: Alpha value for pruning
             beta: Beta value for pruning
-            player: Current player
-            color: 1 for maximizing player, -1 for minimizing
+            player: Current player making the move
+            color: 1 for self.player's turn, -1 for opponent's turn
 
         Returns:
-            Evaluation score
+            Evaluation score from self.player's perspective, sign-adjusted by color
         """
         self.nodes_evaluated += 1
 
         # Terminal condition: max depth reached or game over
         if depth == 0:
-            return color * self._evaluate_position(board_state, player)
+            # Always evaluate from self.player's (root player's) perspective
+            # color adjusts the sign based on whose turn it is
+            return color * self._evaluate_position(board_state, self.player)
 
         # Check if game is over
         if self._is_terminal(board_state):
-            # Heavily penalize loss, reward win
+            # Evaluate terminal states from self.player's perspective
             winner = self._get_winner(board_state)
-            if winner == player:
-                return color * 10000.0
-            elif winner == (3 - player):
-                return color * -10000.0
+            if winner == self.player:
+                return color * 10000.0  # Root player wins
+            elif winner == self.opponent:
+                return color * -10000.0  # Root player loses
             else:
-                return 0.0
+                return 0.0  # Draw
 
         # Get valid moves
         valid_moves = self._get_valid_moves(board_state, player)
 
         if not valid_moves:
-            # No valid moves is a loss
-            return color * -10000.0
+            # No valid moves - current player loses
+            # From self.player's perspective: good if opponent has no moves, bad if we have no moves
+            if player == self.player:
+                return color * -10000.0  # We lose
+            else:
+                return color * 10000.0  # Opponent loses, we win
 
         # Order moves for better pruning
         ordered_moves = self._order_moves(board_state, valid_moves, player)

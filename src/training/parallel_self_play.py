@@ -406,3 +406,217 @@ def parallel_self_play(network, args, num_episodes, num_workers=4):
     print(f"{'='*60}\n")
 
     return all_examples, all_outcomes
+
+
+def parallel_multi_size_self_play(network, base_args, episodes_per_size, num_workers=4):
+    """
+    Execute self-play episodes in parallel across multiple board sizes simultaneously.
+
+    This function launches workers for ALL board sizes at once, maximizing CPU utilization.
+    Instead of sequentially processing each size, workers are distributed across all sizes
+    and launched together.
+
+    Args:
+        network: Neural network (will be copied to CPU and shared)
+        base_args: Base training arguments (board_size will be overridden per worker)
+        episodes_per_size: Dict mapping board_size -> num_episodes (e.g., {5: 12, 7: 24})
+        num_workers: Total number of parallel workers to use across all sizes
+
+    Returns:
+        tuple: (all_examples, all_outcomes)
+            - all_examples: List of training examples from all sizes
+            - all_outcomes: Dict of aggregated outcomes across all sizes
+    """
+    import time
+    import os
+
+    # Check CPU count
+    cpu_count = os.cpu_count() or 1
+
+    print(f"\n{'='*60}")
+    print(f"Parallel Multi-Size Self-Play")
+    print(f"Available CPUs: {cpu_count}")
+    print(f"Total workers: {num_workers}")
+    print(f"{'='*60}")
+
+    # Calculate total episodes
+    total_episodes = sum(episodes_per_size.values())
+    if total_episodes == 0:
+        print("No episodes to run!")
+        return [], {'p1_wins': 0, 'p2_wins': 0, 'draws': 0, 'resignations': 0}
+
+    print(f"\nEpisode distribution by size:")
+    for size in sorted(episodes_per_size.keys()):
+        num_eps = episodes_per_size[size]
+        percentage = 100 * num_eps / total_episodes
+        print(f"  {size}×{size}: {num_eps} episodes ({percentage:.1f}%)")
+    print(f"  Total: {total_episodes} episodes")
+
+    # Move network to CPU and get state dict for sharing
+    cpu_network = network.to('cpu')
+    model_state_dict = cpu_network.shared_network.state_dict()
+
+    # Share the state dict across processes
+    for key in model_state_dict:
+        model_state_dict[key] = model_state_dict[key].share_memory_()
+
+    # Distribute workers proportionally across sizes based on episode count
+    # Each size gets workers proportional to its episode count
+    worker_assignments = []  # List of (worker_id, board_size, num_episodes)
+    worker_id = 0
+
+    for board_size in sorted(episodes_per_size.keys()):
+        num_eps = episodes_per_size[board_size]
+        if num_eps == 0:
+            continue
+
+        # Calculate workers for this size (proportional to episodes)
+        size_worker_fraction = num_eps / total_episodes
+        size_workers = max(1, int(num_workers * size_worker_fraction))
+
+        # Distribute episodes among workers for this size
+        episodes_per_worker = num_eps // size_workers
+        extra_episodes = num_eps % size_workers
+
+        for i in range(size_workers):
+            worker_episodes = episodes_per_worker + (1 if i < extra_episodes else 0)
+            if worker_episodes > 0:
+                worker_assignments.append((worker_id, board_size, worker_episodes))
+                worker_id += 1
+
+    # If we have unused workers, distribute them to sizes with most episodes
+    while worker_id < num_workers:
+        # Find size with most episodes per worker
+        size_loads = {}  # board_size -> episodes per worker
+        for board_size in episodes_per_size.keys():
+            size_workers_count = sum(1 for _, bs, _ in worker_assignments if bs == board_size)
+            if size_workers_count > 0:
+                size_episodes = sum(eps for _, bs, eps in worker_assignments if bs == board_size)
+                size_loads[board_size] = size_episodes / size_workers_count
+
+        if not size_loads:
+            break
+
+        # Add worker to most loaded size
+        max_load_size = max(size_loads.keys(), key=lambda s: size_loads[s])
+
+        # Take one episode from existing workers of this size and give to new worker
+        # Find workers for this size and take 1 episode from each until we have enough
+        stolen_episodes = 0
+        for i, (wid, bs, eps) in enumerate(worker_assignments):
+            if bs == max_load_size and eps > 1:
+                worker_assignments[i] = (wid, bs, eps - 1)
+                stolen_episodes += 1
+                if stolen_episodes >= 1:
+                    break
+
+        if stolen_episodes > 0:
+            worker_assignments.append((worker_id, max_load_size, stolen_episodes))
+            worker_id += 1
+        else:
+            # Can't redistribute further
+            break
+
+    active_workers = len(worker_assignments)
+
+    print(f"\nWorker distribution:")
+    print(f"  Active workers: {active_workers}")
+    size_worker_counts = {}
+    for worker_id, board_size, num_eps in worker_assignments:
+        if board_size not in size_worker_counts:
+            size_worker_counts[board_size] = []
+        size_worker_counts[board_size].append((worker_id, num_eps))
+
+    for board_size in sorted(size_worker_counts.keys()):
+        workers = size_worker_counts[board_size]
+        total_eps = sum(eps for _, eps in workers)
+        print(f"  {board_size}×{board_size}: {len(workers)} workers, {total_eps} episodes")
+        for wid, eps in workers:
+            print(f"    Worker {wid}: {eps} episodes")
+
+    # Create result queue
+    mp.set_start_method('spawn', force=True)
+    result_queue = mp.Queue()
+
+    # Launch ALL workers at once (across all sizes)
+    print(f"\nLaunching {active_workers} workers across all sizes...")
+    start_time = time.time()
+    processes = []
+
+    for worker_id, board_size, worker_episodes in worker_assignments:
+        # Create size-specific args
+        size_args = base_args.copy()
+        size_args['board_size'] = board_size
+
+        p = mp.Process(
+            target=self_play_worker,
+            args=(worker_id, model_state_dict, size_args, worker_episodes, result_queue)
+        )
+        p.start()
+        processes.append(p)
+        print(f"  Worker {worker_id} started (size={board_size}, episodes={worker_episodes}, PID={p.pid})")
+
+    # Collect results with progress tracking
+    print(f"\nCollecting results from all workers...")
+    all_examples = []
+    all_outcomes = {'p1_wins': 0, 'p2_wins': 0, 'draws': 0, 'resignations': 0}
+    completed_workers = 0
+    errors = []
+
+    for _ in range(active_workers):
+        try:
+            # Add timeout to detect hung workers (30 minutes per worker)
+            result = result_queue.get(timeout=2700)
+            completed_workers += 1
+            all_examples.extend(result['examples'])
+
+            # Aggregate outcomes
+            if 'outcomes' in result:
+                for key in all_outcomes:
+                    all_outcomes[key] += result['outcomes'].get(key, 0)
+
+            elapsed = time.time() - start_time
+
+            if 'error' in result:
+                error_msg = result['error']
+                errors.append(f"Worker {result['worker_id']}: {error_msg}")
+                print(f"  [{completed_workers}/{active_workers}] Worker {result['worker_id']} FAILED: {error_msg}")
+            else:
+                print(f"  [{completed_workers}/{active_workers}] Worker {result['worker_id']} completed "
+                      f"({len(result['examples'])} examples, {elapsed:.1f}s elapsed)")
+        except Exception as e:
+            print(f"  ERROR: Failed to get result from worker: {e}")
+            errors.append(f"Queue timeout or error: {str(e)}")
+            # Try to terminate hung workers
+            for p in processes:
+                if p.is_alive():
+                    print(f"  Terminating hung worker (PID: {p.pid})...")
+                    p.terminate()
+            break
+
+    # Wait for all processes to finish (with timeout)
+    print("\nWaiting for all processes to finish...")
+    for p in processes:
+        p.join(timeout=10)
+        if p.is_alive():
+            print(f"  Force killing worker (PID: {p.pid})...")
+            p.kill()
+            p.join()
+
+    total_time = time.time() - start_time
+    print(f"\n{'='*60}")
+    if errors:
+        print(f"Parallel multi-size self-play completed WITH ERRORS:")
+        for error in errors:
+            print(f"  - {error}")
+    else:
+        print(f"Parallel multi-size self-play complete!")
+    print(f"  Total time: {total_time:.1f}s")
+    if len(all_examples) > 0:
+        print(f"  Total examples: {len(all_examples)}")
+        print(f"  Avg time per episode: {total_time/total_episodes:.2f}s")
+    else:
+        print(f"  WARNING: No examples collected")
+    print(f"{'='*60}\n")
+
+    return all_examples, all_outcomes

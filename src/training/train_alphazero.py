@@ -58,6 +58,11 @@ def train_alphazero(
     batch_size=64,
     epochs=10,
     min_coverage_ratio=1.0,
+    batch_log_frequency=50,
+    # Learning rate scheduling
+    use_lr_scheduler=True,
+    lr_decay_milestones=None,
+    lr_decay_factor=0.1,
     checkpoint_dir='checkpoints_alphazero',
     load_checkpoint=None,
     clear_history=False,
@@ -155,10 +160,20 @@ def train_alphazero(
 
     print(f"\nHyperparameters:")
     print(f"  Learning rate: {lr}")
+    if use_lr_scheduler:
+        if lr_decay_milestones:
+            print(f"  LR scheduler: Step decay at iterations {lr_decay_milestones} (factor={lr_decay_factor})")
+        else:
+            milestone_percents = [25, 50, 75]
+            milestone_iters = [int(num_iters * p / 100) for p in milestone_percents]
+            print(f"  LR scheduler: Step decay at 25%, 50%, 75% ({milestone_iters}) (factor={lr_decay_factor})")
+    else:
+        print(f"  LR scheduler: Disabled (constant LR)")
     print(f"  Weight decay (L2): {weight_decay}")
     print(f"  Batch size: {batch_size}")
     print(f"  Base epochs per iteration: {epochs}")
     print(f"  Min coverage ratio: {min_coverage_ratio}x (epochs auto-adjust)")
+    print(f"  Batch log frequency: {batch_log_frequency} (wandb)")
     print(f"  CPUCT: {cpuct}")
     print(f"  Temperature threshold: {temp_threshold}")
     print(f"  Dirichlet epsilon: {dirichlet_epsilon}")
@@ -263,6 +278,12 @@ def train_alphazero(
         'batch_size': batch_size,
         'epochs': epochs,
         'min_coverage_ratio': min_coverage_ratio,
+        'batch_log_frequency': batch_log_frequency,
+
+        # Learning rate scheduling
+        'use_lr_scheduler': use_lr_scheduler,
+        'lr_decay_milestones': lr_decay_milestones,
+        'lr_decay_factor': lr_decay_factor,
 
         # Network architecture
         'hidden_dim': hidden_dim,
@@ -449,6 +470,18 @@ if __name__ == "__main__":
     parser.add_argument('--eval_frequency', type=int, default=10,
                        help='Evaluate vs NegaMax and save checkpoint every N iterations (default: 10)')
 
+    # Logging parameters
+    parser.add_argument('--batch_log_frequency', type=int, default=50,
+                       help='Log to wandb every N batches (always logs first and last batch) (default: 50)')
+
+    # Learning rate scheduling parameters
+    parser.add_argument('--no_lr_scheduler', action='store_true',
+                       help='Disable learning rate scheduler (use constant LR)')
+    parser.add_argument('--lr_decay_milestones', type=int, nargs='+', default=None,
+                       help='Iterations at which to decay LR (e.g., 25 50 75). If not specified, uses 25%%, 50%%, 75%% of total iterations.')
+    parser.add_argument('--lr_decay_factor', type=float, default=0.1,
+                       help='Factor to multiply LR by at each milestone (default: 0.1 = 10x reduction, AlphaZero default)')
+
     args = parser.parse_args()
 
     # Run training
@@ -467,6 +500,10 @@ if __name__ == "__main__":
         batch_size=args.batch_size,
         epochs=args.epochs,
         min_coverage_ratio=args.min_coverage_ratio,
+        batch_log_frequency=args.batch_log_frequency,
+        use_lr_scheduler=not args.no_lr_scheduler,
+        lr_decay_milestones=args.lr_decay_milestones,
+        lr_decay_factor=args.lr_decay_factor,
         checkpoint_dir=args.checkpoint_dir,
         load_checkpoint=args.load_checkpoint,
         clear_history=args.clear_history,

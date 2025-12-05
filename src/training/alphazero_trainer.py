@@ -145,6 +145,33 @@ class AlphaZeroTrainer:
             weight_decay=args.get('weight_decay', 1e-4)  # AlphaZero default
         )
 
+        # Learning rate scheduler (AlphaZero-style step decay)
+        # Default: reduce LR by 10x at 25%, 50%, 75% of total iterations
+        self.use_lr_scheduler = args.get('use_lr_scheduler', True)
+        if self.use_lr_scheduler:
+            lr_decay_milestones = args.get('lr_decay_milestones', None)
+            if lr_decay_milestones is None:
+                # Auto-calculate milestones based on total iterations
+                total_iters = args.get('numIters', 100)
+                lr_decay_milestones = [
+                    int(total_iters * 0.25),
+                    int(total_iters * 0.5),
+                    int(total_iters * 0.75)
+                ]
+            lr_decay_factor = args.get('lr_decay_factor', 0.1)  # 10x reduction (AlphaZero default)
+
+            self.scheduler = torch.optim.lr_scheduler.MultiStepLR(
+                self.optimizer,
+                milestones=lr_decay_milestones,
+                gamma=lr_decay_factor
+            )
+            print(f"Learning rate scheduler enabled:")
+            print(f"  Milestones (iterations): {lr_decay_milestones}")
+            print(f"  Decay factor: {lr_decay_factor}")
+        else:
+            self.scheduler = None
+            print("Learning rate scheduler disabled (constant LR)")
+
         # Statistics tracking
         self.total_episodes = 0
         self.total_steps = 0  # Self-play steps (moves in games)
@@ -369,7 +396,7 @@ class AlphaZeroTrainer:
             # Use parallel or sequential self-play
             if self.num_workers and self.num_workers > 1:
                 # Parallel self-play
-                from src.training.parallel_self_play import parallel_self_play
+                from src.training.parallel_self_play import parallel_self_play, parallel_multi_size_self_play
 
                 # Sync weights to CPU network before parallel execution
                 self.mcts_network.shared_network.load_state_dict(
@@ -379,37 +406,18 @@ class AlphaZeroTrainer:
 
                 # Check if multi-size training
                 if self.curriculum:
-                    # Multi-size training: execute self-play on each size
+                    # Multi-size training: execute self-play on ALL sizes simultaneously
                     episodes_per_size = self.curriculum.get_episodes_per_size(
                         iteration, self.args.get('numEps', 100)
                     )
-                    print(f"\n  Multi-size self-play distribution:")
-                    for size, num_eps in sorted(episodes_per_size.items()):
-                        print(f"    {size}×{size}: {num_eps} games")
 
-                    episode_examples_all = []
-                    iteration_outcomes = {'p1_wins': 0, 'p2_wins': 0, 'draws': 0, 'resignations': 0}
-
-                    for board_size, num_eps in sorted(episodes_per_size.items()):
-                        if num_eps == 0:
-                            continue
-
-                        print(f"\n  Self-play on {board_size}×{board_size} board ({num_eps} games)...")
-
-                        # Temporarily update args for this size
-                        size_args = self.args.copy()
-                        size_args['board_size'] = board_size
-
-                        size_examples, size_outcomes = parallel_self_play(
-                            self.mcts_network,
-                            size_args,
-                            num_eps,
-                            self.num_workers
-                        )
-
-                        episode_examples_all.extend(size_examples)
-                        for key in iteration_outcomes:
-                            iteration_outcomes[key] += size_outcomes.get(key, 0)
+                    # Use new parallel multi-size function that launches workers for all sizes at once
+                    episode_examples_all, iteration_outcomes = parallel_multi_size_self_play(
+                        self.mcts_network,
+                        self.args,
+                        episodes_per_size,
+                        self.num_workers
+                    )
 
                 else:
                     # Single-size training (backward compatible)
@@ -573,6 +581,14 @@ class AlphaZeroTrainer:
             # Always save latest model
             self.saveCheckpoint(folder=self.checkpoint_folder, filename='best.pth.tar')
 
+            # Step learning rate scheduler
+            if self.scheduler is not None:
+                old_lr = self.optimizer.param_groups[0]['lr']
+                self.scheduler.step()
+                new_lr = self.optimizer.param_groups[0]['lr']
+                if old_lr != new_lr:
+                    print(f"\n*** Learning rate reduced: {old_lr:.6f} → {new_lr:.6f} ***\n")
+
             # Log iteration summary (using training steps as x-axis)
             if self.use_wandb:
                 # Calculate self-play statistics
@@ -583,7 +599,7 @@ class AlphaZeroTrainer:
                     "iteration/number": iteration,
                     "iteration/training_examples": num_train_examples,
                     "iteration/examples_this_iter": len(iterationTrainExamples),
-                    "iteration/total_training_steps": self.total_training_steps,
+                    "iteration/learning_rate": self.optimizer.param_groups[0]['lr'],
                     "selfplay/starting_player_wins": iteration_outcomes['p1_wins'],
                     "selfplay/non_starting_player_wins": iteration_outcomes['p2_wins'],
                     "selfplay/draws": iteration_outcomes['draws'],
@@ -712,6 +728,14 @@ class AlphaZeroTrainer:
                 total_v_loss = 0
                 num_batches = 0
 
+                # Aggregated logging for reduced wandb traffic
+                batch_log_frequency = self.args.get('batch_log_frequency', 50)
+                accum_loss = 0
+                accum_pi_loss = 0
+                accum_v_loss = 0
+                accum_count = 0
+                num_total_batches = (len(epoch_examples) + batch_size - 1) // batch_size
+
                 for batch_idx in range(0, len(epoch_examples), batch_size):
                     batch = epoch_examples[batch_idx:batch_idx + batch_size]
 
@@ -768,14 +792,37 @@ class AlphaZeroTrainer:
                     total_v_loss += v_loss.item()
                     num_batches += 1
 
-                    # Log training metrics per step (like AlphaZero paper)
-                    if self.use_wandb:
+                    # Accumulate for aggregated logging
+                    accum_loss += total_loss_batch.item()
+                    accum_pi_loss += pi_loss.item()
+                    accum_v_loss += v_loss.item()
+                    accum_count += 1
+
+                    # Determine if we should log this batch
+                    is_first_batch = (batch_idx == 0)
+                    is_last_batch = (batch_idx + batch_size >= len(epoch_examples))
+                    is_log_interval = (accum_count >= batch_log_frequency)
+
+                    # Log aggregated metrics at intervals, and always first/last batch
+                    if self.use_wandb and (is_first_batch or is_last_batch or is_log_interval):
+                        # Calculate averages
+                        avg_loss = accum_loss / accum_count
+                        avg_pi_loss = accum_pi_loss / accum_count
+                        avg_v_loss = accum_v_loss / accum_count
+
                         wandb.log({
-                            f"train/total_loss_size{board_size}": total_loss_batch.item(),
-                            f"train/policy_loss_size{board_size}": pi_loss.item(),
-                            f"train/value_loss_size{board_size}": v_loss.item(),
+                            f"train/total_loss_size{board_size}": avg_loss,
+                            f"train/policy_loss_size{board_size}": avg_pi_loss,
+                            f"train/value_loss_size{board_size}": avg_v_loss,
                             "train/training_step": self.total_training_steps,
+                            "train/batches_averaged": accum_count,
                         }, step=self.total_training_steps)
+
+                        # Reset accumulators
+                        accum_loss = 0
+                        accum_pi_loss = 0
+                        accum_v_loss = 0
+                        accum_count = 0
 
                     # MEMORY OPTIMIZATION: Clear batch data to free memory
                     del graph_data, graph_input, target_pis, target_vs, out_pi, out_v, total_loss_batch
@@ -1098,6 +1145,10 @@ class AlphaZeroTrainer:
             'total_training_steps': self.total_training_steps,
         }
 
+        # Save scheduler state if using scheduler
+        if self.scheduler is not None:
+            checkpoint['scheduler_state_dict'] = self.scheduler.state_dict()
+
         torch.save(checkpoint, filepath)
         print(f"Checkpoint saved to {filepath}")
 
@@ -1137,6 +1188,12 @@ class AlphaZeroTrainer:
         if 'optimizer_state_dict' in checkpoint:
             self.optimizer.load_state_dict(checkpoint['optimizer_state_dict'])
             print("  Loaded optimizer state")
+
+        # Load scheduler if available
+        if self.scheduler is not None and 'scheduler_state_dict' in checkpoint:
+            self.scheduler.load_state_dict(checkpoint['scheduler_state_dict'])
+            current_lr = self.optimizer.param_groups[0]['lr']
+            print(f"  Loaded scheduler state (current LR: {current_lr:.6f})")
 
         # Load training history if available
         self.trainExamplesHistory = checkpoint.get('train_examples_history', [])
