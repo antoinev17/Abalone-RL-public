@@ -91,6 +91,8 @@ def train_alphazero(
     seed=None,
     # Evaluation
     eval_frequency=10,
+    negamax_eval_games=20,
+    negamax_depth=3,
 ):
     """
     Train AlphaZero agent for Abalone.
@@ -296,6 +298,8 @@ def train_alphazero(
 
         # Evaluation
         'eval_frequency': eval_frequency,
+        'negamax_eval_games': negamax_eval_games,
+        'negamax_depth': negamax_depth,
 
         # Other
         'maxMoves': max_moves,
@@ -469,6 +473,10 @@ if __name__ == "__main__":
     # Evaluation parameters
     parser.add_argument('--eval_frequency', type=int, default=10,
                        help='Evaluate vs NegaMax and save checkpoint every N iterations (default: 10)')
+    parser.add_argument('--negamax_eval_games', type=int, default=20,
+                       help='Number of games to play vs NegaMax during evaluation (default: 20)')
+    parser.add_argument('--negamax_depth', type=int, default=3,
+                       help='Search depth for NegaMax opponent during evaluation (default: 3)')
 
     # Logging parameters
     parser.add_argument('--batch_log_frequency', type=int, default=50,
@@ -525,4 +533,6 @@ if __name__ == "__main__":
         num_workers=args.workers,
         seed=args.seed,
         eval_frequency=args.eval_frequency,
+        negamax_eval_games=args.negamax_eval_games,
+        negamax_depth=args.negamax_depth,
     )

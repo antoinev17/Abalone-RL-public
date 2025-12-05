@@ -620,3 +620,307 @@ def parallel_multi_size_self_play(network, base_args, episodes_per_size, num_wor
     print(f"{'='*60}\n")
 
     return all_examples, all_outcomes
+
+
+def negamax_eval_worker(worker_id, model_state_dict, args, game_indices, negamax_depth, result_queue):
+    """
+    Worker function for parallel NegaMax evaluation.
+
+    Args:
+        worker_id: ID of this worker
+        model_state_dict: Shared model weights (in CPU memory)
+        args: MCTS and training arguments
+        game_indices: List of (game_idx, alphazero_player) tuples to play
+        negamax_depth: Search depth for NegaMax agent
+        result_queue: Queue to send results back
+    """
+    import sys
+    import traceback
+    project_root = Path(__file__).resolve().parent.parent.parent
+    sys.path.insert(0, str(project_root))
+
+    try:
+        import random
+
+        # Limit PyTorch threads to avoid contention between workers
+        torch.set_num_threads(1)
+
+        from src.mcts.mcts import MCTS
+        from src.mcts.abalone_game import AbaloneGame
+        from src.models.scalable_alphazero_gnn import create_scalable_alphazero_networks
+        from src.agents.negamax_agent import NegaMaxAgent
+
+        # Set worker-specific seed for reproducibility
+        base_seed = args.get('seed', None)
+        if base_seed is not None:
+            worker_seed = base_seed + worker_id + 10000  # Offset to avoid collision with self-play seeds
+            torch.manual_seed(worker_seed)
+            np.random.seed(worker_seed)
+            random.seed(worker_seed)
+
+    except Exception as e:
+        print(f"NegaMax eval worker {worker_id}: Failed to import modules: {e}")
+        traceback.print_exc()
+        result_queue.put({
+            'worker_id': worker_id,
+            'results': [],
+            'error': str(e)
+        })
+        return
+
+    try:
+        # Get board configuration
+        board_size = args.get('board_size', 9)
+        num_positions = {5: 19, 7: 37, 9: 61}[board_size]
+        action_dim = num_positions * 6 * 7
+
+        # Create CPU model for this worker
+        policy_net, _ = create_scalable_alphazero_networks(
+            state_dim=(9, num_positions),
+            action_dim=action_dim,
+            hidden_dim=args.get('hidden_dim', 512),
+            num_layers=args.get('num_layers', 3),
+            dropout=args.get('dropout', 0.3),
+            edge_feature_dim=6,
+            mlp_layers=args.get('mlp_layers', 1),
+            device='cpu'
+        )
+
+        # Load shared weights
+        policy_net.shared_network.load_state_dict(model_state_dict)
+        policy_net.eval()
+
+        # Create game and MCTS
+        game = AbaloneGame(board_size=board_size)
+        mcts = MCTS(game, policy_net.shared_network, args)
+
+        # Create NegaMax agents for both player positions
+        negamax_p1 = NegaMaxAgent(player=1, board_size=board_size, search_depth=negamax_depth)
+        negamax_p2 = NegaMaxAgent(player=2, board_size=board_size, search_depth=negamax_depth)
+
+        max_moves = args.get('maxMoves', 500)
+
+    except Exception as e:
+        print(f"NegaMax eval worker {worker_id}: Failed during setup: {e}")
+        traceback.print_exc()
+        result_queue.put({
+            'worker_id': worker_id,
+            'results': [],
+            'error': str(e)
+        })
+        return
+
+    # Play assigned games
+    results = []
+    for game_idx, alphazero_player in game_indices:
+        try:
+            # Select the appropriate NegaMax agent based on which player AlphaZero is
+            negamax_agent = negamax_p2 if alphazero_player == 1 else negamax_p1
+
+            # Play one game
+            winner = _play_single_negamax_game(
+                mcts, negamax_agent, game, alphazero_player, max_moves
+            )
+
+            # Translate winner to result
+            if alphazero_player == 1:
+                if winner == 1:
+                    result = 'alphazero_win'
+                elif winner == -1:
+                    result = 'negamax_win'
+                else:
+                    result = 'draw'
+            else:  # alphazero_player == 2
+                if winner == -1:
+                    result = 'alphazero_win'
+                elif winner == 1:
+                    result = 'negamax_win'
+                else:
+                    result = 'draw'
+
+            results.append({
+                'game_idx': game_idx,
+                'alphazero_player': alphazero_player,
+                'result': result
+            })
+
+        except Exception as e:
+            print(f"NegaMax eval worker {worker_id}: Error in game {game_idx}: {e}")
+            traceback.print_exc()
+            results.append({
+                'game_idx': game_idx,
+                'alphazero_player': alphazero_player,
+                'result': 'error',
+                'error': str(e)
+            })
+
+    result_queue.put({
+        'worker_id': worker_id,
+        'results': results,
+        'error': None
+    })
+
+
+def _play_single_negamax_game(alphazero_mcts, negamax_agent, game, alphazero_player, max_moves):
+    """
+    Play one game between AlphaZero and NegaMax.
+
+    Args:
+        alphazero_mcts: MCTS instance for AlphaZero
+        negamax_agent: NegaMaxAgent instance
+        game: AbaloneGame instance
+        alphazero_player: Which player AlphaZero is (1 or 2)
+        max_moves: Maximum moves before declaring draw
+
+    Returns:
+        int: Game result (1 if player 1 wins, -1 if player 2 wins, 0 for draw)
+    """
+    # Get initial board with random starting player
+    board, current_player = game.getInitBoardAndPlayer()
+
+    move_count = 0
+
+    while move_count < max_moves:
+        move_count += 1
+
+        # Get valid moves
+        valids = game.getValidMoves(game.getCanonicalForm(board, current_player), 1)
+
+        # Check if game is over
+        if valids.sum() == 0 or game.getGameEnded(board, current_player) != 0:
+            break
+
+        # Select action based on which agent's turn it is
+        if current_player == alphazero_player:
+            # AlphaZero's turn
+            canonical_board = game.getCanonicalForm(board, current_player)
+            pi = alphazero_mcts.getActionProb(canonical_board, temp=0)
+            action = np.argmax(pi)
+        else:
+            # NegaMax's turn
+            action = negamax_agent.select_action(board)
+            if action is None:
+                # No valid moves - game over
+                break
+
+        # Execute move
+        board, current_player = game.getNextState(board, current_player, action)
+
+    # Get game result
+    result = game.getGameEnded(board, 1)
+
+    return result
+
+
+def parallel_negamax_eval(model_state_dict, args, num_games=20, negamax_depth=3, num_workers=4):
+    """
+    Evaluate AlphaZero against NegaMax in parallel.
+
+    Args:
+        model_state_dict: Network state dict (CPU)
+        args: MCTS and training arguments
+        num_games: Number of games to play (default: 20)
+        negamax_depth: Search depth for NegaMax (default: 3)
+        num_workers: Number of parallel workers
+
+    Returns:
+        dict: Results with keys 'alphazero_wins', 'negamax_wins', 'draws'
+    """
+    import time
+
+    # Ensure we're using spawn method for CUDA compatibility
+    try:
+        mp.set_start_method('spawn', force=True)
+    except RuntimeError:
+        pass
+
+    board_size = args.get('board_size', 9)
+    print(f"\n{'='*60}")
+    print(f"Parallel NegaMax Evaluation ({num_workers} workers)")
+    print(f"  Games: {num_games}, NegaMax depth: {negamax_depth}, Board size: {board_size}")
+    print(f"{'='*60}")
+
+    start_time = time.time()
+
+    # Prepare game assignments: alternate AlphaZero playing as P1 and P2
+    game_assignments = [(i, 1 if i % 2 == 0 else 2) for i in range(num_games)]
+
+    # Distribute games among workers
+    games_per_worker = num_games // num_workers
+    extra_games = num_games % num_workers
+
+    worker_assignments = []
+    game_idx = 0
+    for worker_id in range(num_workers):
+        worker_games = games_per_worker + (1 if worker_id < extra_games else 0)
+        if worker_games > 0:
+            worker_assignments.append(game_assignments[game_idx:game_idx + worker_games])
+            game_idx += worker_games
+
+    # Create result queue and launch workers
+    result_queue = mp.Queue()
+    processes = []
+
+    for worker_id, worker_games in enumerate(worker_assignments):
+        p = mp.Process(
+            target=negamax_eval_worker,
+            args=(worker_id, model_state_dict, args, worker_games, negamax_depth, result_queue)
+        )
+        p.start()
+        processes.append(p)
+
+    # Collect results
+    results = {'alphazero_wins': 0, 'negamax_wins': 0, 'draws': 0, 'errors': 0}
+    workers_done = 0
+    total_workers = len(processes)
+
+    while workers_done < total_workers:
+        try:
+            worker_result = result_queue.get(timeout=600)  # 10 min timeout per worker
+            workers_done += 1
+
+            if worker_result.get('error'):
+                print(f"  Worker {worker_result['worker_id']}: Error - {worker_result['error']}")
+                continue
+
+            for game_result in worker_result['results']:
+                if game_result['result'] == 'alphazero_win':
+                    results['alphazero_wins'] += 1
+                elif game_result['result'] == 'negamax_win':
+                    results['negamax_wins'] += 1
+                elif game_result['result'] == 'draw':
+                    results['draws'] += 1
+                else:
+                    results['errors'] += 1
+
+        except Exception as e:
+            print(f"  Error collecting results: {e}")
+            break
+
+    # Wait for all processes to finish
+    for p in processes:
+        p.join(timeout=10)
+        if p.is_alive():
+            p.terminate()
+
+    elapsed = time.time() - start_time
+
+    # Print results
+    print(f"\n{'='*60}")
+    print(f"Parallel NegaMax Evaluation Complete")
+    print(f"{'='*60}")
+    print(f"  AlphaZero: {results['alphazero_wins']} wins")
+    print(f"  NegaMax:   {results['negamax_wins']} wins")
+    print(f"  Draws:     {results['draws']}")
+    if results['errors'] > 0:
+        print(f"  Errors:    {results['errors']}")
+
+    total_decisive = results['alphazero_wins'] + results['negamax_wins']
+    if total_decisive > 0:
+        win_rate = results['alphazero_wins'] / total_decisive
+        print(f"  AlphaZero win rate: {win_rate:.1%}")
+
+    print(f"  Total time: {elapsed:.1f}s ({elapsed/num_games:.2f}s per game)")
+    print(f"{'='*60}\n")
+
+    return results

@@ -573,9 +573,9 @@ class AlphaZeroTrainer:
 
                 # Evaluate vs NegaMax
                 negamax_results = self.evaluate_vs_negamax(
-                    num_games=10,
-                    board_size=9,
-                    negamax_depth=3
+                    num_games=self.args.get('negamax_eval_games', 20),
+                    board_size=self.board_size,
+                    negamax_depth=self.args.get('negamax_depth', 3)
                 )
 
             # Always save latest model
@@ -979,18 +979,40 @@ class AlphaZeroTrainer:
         print(f"    Arena game timed out at {max_moves} moves")
         return 0, None
 
-    def evaluate_vs_negamax(self, num_games=10, board_size=9, negamax_depth=2):
+    def evaluate_vs_negamax(self, num_games=20, board_size=9, negamax_depth=3):
         """
         Evaluate AlphaZero agent against NegaMax baseline.
 
+        Uses parallel evaluation when num_workers > 1 for faster execution.
+
         Args:
-            num_games: Number of games to play (default: 10)
+            num_games: Number of games to play (default: 20)
             board_size: Board size to use (default: 9)
-            negamax_depth: Search depth for NegaMax agent (default: 2)
+            negamax_depth: Search depth for NegaMax agent (default: 3)
 
         Returns:
             dict: Results with keys 'alphazero_wins', 'negamax_wins', 'draws'
         """
+        # Use parallel evaluation if workers are available
+        if self.num_workers and self.num_workers > 1:
+            from src.training.parallel_self_play import parallel_negamax_eval
+
+            # Get CPU state dict for workers
+            cpu_state_dict = {k: v.cpu() for k, v in self.network.shared_network.state_dict().items()}
+
+            # Build args dict for workers
+            eval_args = self.args.copy()
+            eval_args['board_size'] = board_size
+
+            return parallel_negamax_eval(
+                cpu_state_dict,
+                eval_args,
+                num_games=num_games,
+                negamax_depth=negamax_depth,
+                num_workers=self.num_workers
+            )
+
+        # Sequential evaluation (original code path)
         print(f"\n{'='*60}")
         print(f"Evaluating vs NegaMax (depth={negamax_depth}, board_size={board_size})")
         print(f"{'='*60}")

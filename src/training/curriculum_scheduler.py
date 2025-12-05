@@ -69,12 +69,12 @@ class CurriculumScheduler:
                 result[large] = total_episodes - result[small]
         elif len(self.board_sizes) >= 3:
             small, medium, large = self.board_sizes[0], self.board_sizes[1], self.board_sizes[-1]
-            if iteration < 25:
+            if iteration < 20:
                 # Phase 1: Small + medium boards only
                 result[small] = int(total_episodes * 0.34)
                 result[medium] = total_episodes - result[small]
                 result[large] = 0
-            elif iteration < 50:
+            elif iteration < 40:
                 # Phase 2: Add large boards
                 result[medium] = int(total_episodes * 0.34)
                 result[large] = total_episodes - result[small] - result[medium]
