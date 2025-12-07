@@ -189,8 +189,9 @@ class AbaloneGUI:
                 self.status_var.set(f"Game started! {starting_player} starts. Agent's turn...")
                 self.root.after(1000, self.make_agent_move)
 
-            # Draw board
+            # Draw board and update score
             self.draw_board()
+            self.update_score_display()
 
             print("Game ready!")
 
@@ -368,10 +369,43 @@ class AbaloneGUI:
         ttk.Button(control_frame, text="Quit", command=self.quit_game).grid(row=0, column=2, padx=5)
 
     def create_status_label(self):
-        """Create status label"""
+        """Create status label and score display"""
+        # Score display (marbles remaining until loss)
+        self.score_var = tk.StringVar(value="")
+        ttk.Label(self.main_frame, textvariable=self.score_var, font=('TkDefaultFont', 11)).grid(
+            row=4, column=0, columnspan=2, pady=2)
+
+        # Status label
         self.status_var = tk.StringVar(value="Configure game settings and click 'Start Game'")
         ttk.Label(self.main_frame, textvariable=self.status_var, font=('TkDefaultFont', 10, 'bold')).grid(
-            row=4, column=0, columnspan=2, pady=5)
+            row=5, column=0, columnspan=2, pady=5)
+
+    def update_score_display(self):
+        """Update the score display with marble counts and remaining losses"""
+        if not self.game_started or self.env is None:
+            self.score_var.set("")
+            return
+
+        # Get marble counts
+        state = self.env.board.get_state(fast_mode=True)
+        black_marbles = np.count_nonzero(state[1])
+        white_marbles = np.count_nonzero(state[2])
+
+        # Initial marbles by board size
+        initial_marbles = {5: 6, 7: 9, 9: 14}[self.board_size]
+
+        # Marbles lost
+        black_lost = initial_marbles - black_marbles
+        white_lost = initial_marbles - white_marbles
+
+        # Marbles remaining until defeat (need to lose 6 to lose)
+        black_remaining = 6 - black_lost
+        white_remaining = 6 - white_lost
+
+        self.score_var.set(
+            f"Black: {black_marbles} marbles ({black_remaining} to lose)  |  "
+            f"White: {white_marbles} marbles ({white_remaining} to lose)"
+        )
 
     def make_agent_move(self):
         """Have the agent make a move"""
@@ -414,6 +448,7 @@ class AbaloneGUI:
 
             # Update display
             self.draw_board()
+            self.update_score_display()
 
             if done:
                 if info.get('winner'):
@@ -570,6 +605,7 @@ class AbaloneGUI:
 
         # Update display
         self.draw_board()
+        self.update_score_display()
 
         if terminated or truncated:
             if info.get('winner'):
@@ -612,6 +648,7 @@ class AbaloneGUI:
             self.root.after(1000, self.make_agent_move)
 
         self.draw_board()
+        self.update_score_display()
 
     def clear_selection(self):
         """Clear currently selected marbles"""
