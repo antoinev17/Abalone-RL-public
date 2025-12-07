@@ -276,18 +276,23 @@ class NegaMaxAgent:
                         player: int) -> List[Tuple[int, int, int, int]]:
         """Get all valid moves for a player.
 
+        Uses numpy's argwhere for efficient extraction of valid move indices
+        from the board's optimized JIT-compiled valid moves array.
+
         Returns:
             List of (action_idx, front_marble, direction, move_type) tuples
         """
         valid_moves_array = board_state.get_valid_moves(player)
-        valid_moves = []
 
-        for front_marble in range(self.num_positions):
-            for direction in range(6):
-                for move_type in range(7):
-                    if valid_moves_array[front_marble, direction, move_type]:
-                        action_idx = front_marble * 42 + direction * 7 + move_type
-                        valid_moves.append((action_idx, front_marble, direction, move_type))
+        # Use numpy to efficiently find all True indices
+        valid_indices = np.argwhere(valid_moves_array)
+
+        # Convert to list of tuples with action_idx (convert to int for compatibility)
+        valid_moves = [
+            (int(front_marble * 42 + direction * 7 + move_type),
+             int(front_marble), int(direction), int(move_type))
+            for front_marble, direction, move_type in valid_indices
+        ]
 
         return valid_moves
 

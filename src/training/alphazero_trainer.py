@@ -376,8 +376,10 @@ class AlphaZeroTrainer:
         """
         start_iteration = self.current_iteration + 1
         end_iteration = self.current_iteration + self.args.get('numIters', 100)
+        training_start_time = time.time()  # Track total training time
 
         for iteration in range(start_iteration, end_iteration + 1):
+            iteration_start_time = time.time()  # Track iteration time
             self.current_iteration = iteration
 
             print(f"\n{'='*60}")
@@ -574,7 +576,7 @@ class AlphaZeroTrainer:
                 # Evaluate vs NegaMax
                 negamax_results = self.evaluate_vs_negamax(
                     num_games=self.args.get('negamax_eval_games', 20),
-                    board_size=self.board_size,
+                    board_size=9,  # Always evaluate on full-size board
                     negamax_depth=self.args.get('negamax_depth', 3)
                 )
 
@@ -591,12 +593,20 @@ class AlphaZeroTrainer:
 
             # Log iteration summary (using training steps as x-axis)
             if self.use_wandb:
+                # Calculate timing metrics
+                iteration_time = time.time() - iteration_start_time
+                total_elapsed = time.time() - training_start_time
+
                 # Calculate self-play statistics
                 total_selfplay = iteration_outcomes['p1_wins'] + iteration_outcomes['p2_wins'] + iteration_outcomes['draws']
                 starting_player_winrate = iteration_outcomes['p1_wins'] / total_selfplay if total_selfplay > 0 else 0.0
 
                 log_dict = {
                     "iteration/number": iteration,
+                    "timing/iteration_time_seconds": iteration_time,
+                    "timing/total_elapsed_seconds": total_elapsed,
+                    "timing/total_elapsed_hours": total_elapsed / 3600,
+                    "timing/steps_per_hour": self.total_training_steps / (total_elapsed / 3600) if total_elapsed > 0 else 0,
                     "iteration/training_examples": num_train_examples,
                     "iteration/examples_this_iter": len(iterationTrainExamples),
                     "iteration/learning_rate": self.optimizer.param_groups[0]['lr'],
@@ -621,13 +631,72 @@ class AlphaZeroTrainer:
                 # Log iteration summary at current training step
                 wandb.log(log_dict, step=self.total_training_steps)
 
+    def _create_batch_generator(self, size_examples, board_size, batch_size, max_train_samples):
+        """
+        Generator that yields batches for a single board size.
+
+        Handles epoch/chunk logic internally, yielding one batch at a time.
+        Memory-efficient: only materializes one batch at a time using index slicing.
+
+        Args:
+            size_examples: List of (state, pi, v) tuples for this size
+            board_size: Board size (5, 7, or 9)
+            batch_size: Number of examples per batch
+            max_train_samples: Max samples per epoch (for memory efficiency)
+
+        Yields:
+            tuple: (batch, board_size) where batch is list of (state, pi, v)
+        """
+        buffer_size = len(size_examples)
+        if buffer_size == 0:
+            return
+
+        min_coverage_ratio = self.args.get('min_coverage_ratio', 1.0)
+        base_epochs = self.args.get('epochs', 10)
+
+        if max_train_samples and buffer_size > max_train_samples:
+            # Memory constrained: partition buffer into chunks
+            min_epochs_for_coverage = int(np.ceil(buffer_size * min_coverage_ratio / max_train_samples))
+            actual_epochs = max(base_epochs, min_epochs_for_coverage)
+            chunk_size = max_train_samples
+        else:
+            # No memory constraint: use all examples
+            actual_epochs = base_epochs
+            chunk_size = buffer_size
+
+        # Shuffle indices once
+        indices = np.arange(buffer_size)
+        np.random.shuffle(indices)
+
+        for epoch in range(actual_epochs):
+            # Get chunk indices for this epoch (non-overlapping partitions)
+            start = epoch * chunk_size
+            end = min(start + chunk_size, buffer_size)
+
+            # Handle wrap-around if we need more coverage
+            if start >= buffer_size:
+                # Reshuffle for additional passes
+                np.random.shuffle(indices)
+                start = 0
+                end = min(chunk_size, buffer_size)
+
+            chunk_indices = indices[start:end]
+
+            # Yield batches one at a time (memory efficient - don't materialize full chunk)
+            for batch_start in range(0, len(chunk_indices), batch_size):
+                batch_end = min(batch_start + batch_size, len(chunk_indices))
+                batch_indices = chunk_indices[batch_start:batch_end]
+                # Only materialize this single batch
+                batch = [size_examples[i] for i in batch_indices]
+                yield batch, board_size
+
     def train(self, examples):
         """
-        Train neural network on examples with size-grouped batching and memory-efficient partitioning.
+        Train neural network on examples with round-robin batching across board sizes.
 
-        Uses index-based shuffling and partitioning to ensure full buffer coverage while
-        respecting memory constraints. Automatically calculates epochs to achieve target
-        coverage ratio.
+        Uses round-robin scheduling to alternate batches between different board sizes,
+        preventing overfitting to any single size. This reduces loss oscillation when
+        training on multiple board sizes with limited samples.
 
         Logs training metrics per mini-batch step (aligned with AlphaZero paper).
 
@@ -661,183 +730,176 @@ class AlphaZeroTrainer:
                 examples_by_size[size] = []
             examples_by_size[size].append((state, pi, v))
 
-        # Print distribution
+        # Print distribution and calculate total batches per size
+        total_batches_by_size = {}
         for size in sorted(examples_by_size.keys()):
-            print(f"    {size}×{size}: {len(examples_by_size[size])} examples")
-
-        # Train on each size group separately (maintains homogeneous batches)
-        for board_size in sorted(examples_by_size.keys()):
-            size_examples = examples_by_size[board_size]
-
-            print(f"\n  Training on {board_size}×{board_size} boards ({len(size_examples)} examples):")
-
-            # Calculate optimal epochs for full buffer coverage (memory efficient)
-            buffer_size = len(size_examples)
-            min_coverage_ratio = self.args.get('min_coverage_ratio', 1.0)
+            num_examples = len(examples_by_size[size])
             base_epochs = self.args.get('epochs', 10)
 
-            if max_train_samples and buffer_size > max_train_samples:
-                # Memory constrained: partition buffer into chunks
-                # Calculate epochs needed to see buffer_size * coverage_ratio samples
-                min_epochs_for_coverage = int(np.ceil(buffer_size * min_coverage_ratio / max_train_samples))
-                actual_epochs = max(base_epochs, min_epochs_for_coverage)
-                chunk_size = max_train_samples
-
-                # Shuffle indices once (memory efficient - only ~3MB for 400k indices)
-                indices = np.arange(buffer_size)
-                np.random.shuffle(indices)
-
-                print(f"    Memory-efficient training:")
-                print(f"      Buffer size: {buffer_size:,} examples")
-                print(f"      Chunk size: {chunk_size:,} examples/epoch")
-                print(f"      Coverage ratio: {min_coverage_ratio}x")
-                print(f"      Epochs: {actual_epochs} (base: {base_epochs}, required: {min_epochs_for_coverage})")
+            # Calculate effective epochs (same logic as _create_batch_generator)
+            if max_train_samples and num_examples > max_train_samples:
+                min_coverage_ratio = self.args.get('min_coverage_ratio', 1.0)
+                min_epochs = int(np.ceil(num_examples * min_coverage_ratio / max_train_samples))
+                actual_epochs = max(base_epochs, min_epochs)
+                samples_per_epoch = max_train_samples
             else:
-                # No memory constraint: use all examples
                 actual_epochs = base_epochs
-                indices = np.arange(buffer_size)
-                np.random.shuffle(indices)
-                chunk_size = buffer_size
-                print(f"    Training on full buffer ({buffer_size:,} examples) for {actual_epochs} epochs")
+                samples_per_epoch = num_examples
 
-            for epoch in range(actual_epochs):
-                print(f"    Epoch {epoch + 1}/{actual_epochs}")
+            total_samples = actual_epochs * samples_per_epoch
+            num_batches = (total_samples + batch_size - 1) // batch_size
+            total_batches_by_size[size] = num_batches
 
-                # Get chunk indices for this epoch (non-overlapping partitions)
-                start = epoch * chunk_size
-                end = min(start + chunk_size, buffer_size)
+            print(f"    {size}×{size}: {num_examples} examples, {actual_epochs} epochs, ~{num_batches} batches")
 
-                # Handle wrap-around if we need more coverage
-                if start >= buffer_size:
-                    # Reshuffle for additional passes
-                    np.random.shuffle(indices)
-                    start = 0
-                    end = min(chunk_size, buffer_size)
+        # Create batch generators for each size
+        print("\n  Round-robin training across sizes...")
+        batch_generators = {}
+        for board_size in sorted(examples_by_size.keys()):
+            batch_generators[board_size] = self._create_batch_generator(
+                examples_by_size[board_size],
+                board_size,
+                batch_size,
+                max_train_samples
+            )
 
-                chunk_indices = indices[start:end]
+        # Precompute graph builders (one per size, reused)
+        graph_builders = {size: AbaloneGraphBuilder(board_size=size) for size in examples_by_size.keys()}
 
-                # Materialize chunk examples (memory efficient - only load what we need)
-                epoch_examples = [size_examples[i] for i in chunk_indices]
+        # Training stats per size
+        stats_by_size = {size: {'loss': 0, 'pi_loss': 0, 'v_loss': 0, 'batches': 0}
+                        for size in examples_by_size.keys()}
 
-                if epoch == 0:
-                    print(f"      Chunk {epoch + 1}: {len(epoch_examples):,} examples (indices {start:,}-{end:,})")
+        # Aggregated logging for reduced wandb traffic
+        batch_log_frequency = self.args.get('batch_log_frequency', 50)
+        accum_stats = {size: {'loss': 0, 'pi_loss': 0, 'v_loss': 0, 'count': 0}
+                      for size in examples_by_size.keys()}
 
-                # Mini-batch training
-                total_loss = 0
-                total_pi_loss = 0
-                total_v_loss = 0
-                num_batches = 0
+        # Round-robin until all generators exhausted
+        active_sizes = list(batch_generators.keys())
+        total_batches = 0
+        round_num = 0
 
-                # Aggregated logging for reduced wandb traffic
-                batch_log_frequency = self.args.get('batch_log_frequency', 50)
-                accum_loss = 0
-                accum_pi_loss = 0
-                accum_v_loss = 0
-                accum_count = 0
-                num_total_batches = (len(epoch_examples) + batch_size - 1) // batch_size
+        while active_sizes:
+            round_num += 1
+            sizes_to_remove = []
 
-                for batch_idx in range(0, len(epoch_examples), batch_size):
-                    batch = epoch_examples[batch_idx:batch_idx + batch_size]
+            for board_size in active_sizes:
+                try:
+                    batch, _ = next(batch_generators[board_size])
+                except StopIteration:
+                    sizes_to_remove.append(board_size)
+                    continue
 
-                    # Convert batch to tensors
-                    # MEMORY OPTIMIZATION: examples now store state arrays, not board objects
-                    state_arrays, target_pis, target_vs = zip(*batch)
+                # Process this batch
+                state_arrays, target_pis, target_vs = zip(*batch)
 
-                    # Build batched graph input with correct board_size
-                    graph_builder = AbaloneGraphBuilder(board_size=board_size)
+                # Build batched graph input
+                graph_builder = graph_builders[board_size]
+                states_array = np.array(state_arrays)
+                graph_data = graph_builder.batch_state_to_graph_with_global_node(states_array)
+                graph_input = graph_data
 
-                    # Use graph_builder's batch method for proper PyG batching with global node
-                    states_array = np.array(state_arrays)  # Shape: [batch_size, 9, num_positions]
-                    graph_data = graph_builder.batch_state_to_graph_with_global_node(states_array)
+                # Move to device
+                device = next(self.network.parameters()).device
+                graph_input['node_features'] = graph_input['node_features'].to(device)
+                graph_input['edge_index'] = graph_input['edge_index'].to(device)
+                graph_input['edge_attr'] = graph_input['edge_attr'].to(device)
+                graph_input['batch'] = graph_input['batch'].to(device)
 
-                    # graph_data is already a dict with correct keys
-                    graph_input = graph_data
+                target_pis_t = torch.FloatTensor(np.array(target_pis)).to(device)
+                target_vs_t = torch.FloatTensor(np.array(target_vs)).unsqueeze(1).to(device)
 
-                    # Move to device
-                    device = next(self.network.parameters()).device
-                    graph_input['node_features'] = graph_input['node_features'].to(device)
-                    graph_input['edge_index'] = graph_input['edge_index'].to(device)
-                    graph_input['edge_attr'] = graph_input['edge_attr'].to(device)
-                    graph_input['batch'] = graph_input['batch'].to(device)
+                # Forward pass
+                out_pi, out_v = self.network.shared_network(graph_input, return_value=True)
 
-                    target_pis = torch.FloatTensor(np.array(target_pis)).to(device)
-                    target_vs = torch.FloatTensor(np.array(target_vs)).unsqueeze(1).to(device)
+                # Compute losses
+                pi_loss = -torch.sum(target_pis_t * torch.log(out_pi + 1e-8), dim=1).mean()
+                v_loss = F.mse_loss(out_v, target_vs_t)
+                total_loss_batch = pi_loss + v_loss
 
-                    # Forward pass - use shared_network to get both policy and value
-                    out_pi, out_v = self.network.shared_network(graph_input, return_value=True)
+                # Backward pass
+                self.optimizer.zero_grad()
+                total_loss_batch.backward()
+                self.optimizer.step()
 
-                    # Compute losses
-                    # Note: out_pi is already a probability distribution (softmax applied in network)
-                    # So we use KL divergence instead of cross_entropy (which expects logits)
-                    # KL(target || pred) = sum(target * log(target/pred))
-                    # We minimize cross-entropy: -sum(target * log(pred)) which is equivalent
-                    pi_loss = -torch.sum(target_pis * torch.log(out_pi + 1e-8), dim=1).mean()
-                    v_loss = F.mse_loss(out_v, target_vs)
+                # Increment training step counter
+                self.total_training_steps += 1
+                total_batches += 1
 
-                    # AlphaZero does NOT use entropy regularization
-                    # Exploration comes from MCTS + Dirichlet noise, not from the loss
-                    total_loss_batch = pi_loss + v_loss
+                # Accumulate stats
+                loss_val = total_loss_batch.item()
+                pi_val = pi_loss.item()
+                v_val = v_loss.item()
 
-                    # Backward pass
-                    self.optimizer.zero_grad()
-                    total_loss_batch.backward()
-                    self.optimizer.step()
+                stats_by_size[board_size]['loss'] += loss_val
+                stats_by_size[board_size]['pi_loss'] += pi_val
+                stats_by_size[board_size]['v_loss'] += v_val
+                stats_by_size[board_size]['batches'] += 1
 
-                    # Increment training step counter (each mini-batch = 1 step)
-                    self.total_training_steps += 1
+                accum_stats[board_size]['loss'] += loss_val
+                accum_stats[board_size]['pi_loss'] += pi_val
+                accum_stats[board_size]['v_loss'] += v_val
+                accum_stats[board_size]['count'] += 1
 
-                    # Accumulate stats for epoch summary
-                    total_loss += total_loss_batch.item()
-                    total_pi_loss += pi_loss.item()
-                    total_v_loss += v_loss.item()
-                    num_batches += 1
+                # Log at intervals
+                if self.use_wandb and accum_stats[board_size]['count'] >= batch_log_frequency:
+                    count = accum_stats[board_size]['count']
+                    wandb.log({
+                        f"train/total_loss_size{board_size}": accum_stats[board_size]['loss'] / count,
+                        f"train/policy_loss_size{board_size}": accum_stats[board_size]['pi_loss'] / count,
+                        f"train/value_loss_size{board_size}": accum_stats[board_size]['v_loss'] / count,
+                        "train/training_step": self.total_training_steps,
+                    }, step=self.total_training_steps)
 
-                    # Accumulate for aggregated logging
-                    accum_loss += total_loss_batch.item()
-                    accum_pi_loss += pi_loss.item()
-                    accum_v_loss += v_loss.item()
-                    accum_count += 1
+                    # Reset accumulators for this size
+                    accum_stats[board_size] = {'loss': 0, 'pi_loss': 0, 'v_loss': 0, 'count': 0}
 
-                    # Determine if we should log this batch
-                    is_first_batch = (batch_idx == 0)
-                    is_last_batch = (batch_idx + batch_size >= len(epoch_examples))
-                    is_log_interval = (accum_count >= batch_log_frequency)
+                # Memory cleanup
+                del graph_data, graph_input, target_pis_t, target_vs_t, out_pi, out_v, total_loss_batch
 
-                    # Log aggregated metrics at intervals, and always first/last batch
-                    if self.use_wandb and (is_first_batch or is_last_batch or is_log_interval):
-                        # Calculate averages
-                        avg_loss = accum_loss / accum_count
-                        avg_pi_loss = accum_pi_loss / accum_count
-                        avg_v_loss = accum_v_loss / accum_count
+            # Remove exhausted sizes and flush their accumulated stats
+            for size in sizes_to_remove:
+                active_sizes.remove(size)
+                # Flush remaining accumulated stats for this size to wandb
+                if self.use_wandb and accum_stats[size]['count'] > 0:
+                    count = accum_stats[size]['count']
+                    wandb.log({
+                        f"train/total_loss_size{size}": accum_stats[size]['loss'] / count,
+                        f"train/policy_loss_size{size}": accum_stats[size]['pi_loss'] / count,
+                        f"train/value_loss_size{size}": accum_stats[size]['v_loss'] / count,
+                        "train/training_step": self.total_training_steps,
+                    }, step=self.total_training_steps)
+                    accum_stats[size] = {'loss': 0, 'pi_loss': 0, 'v_loss': 0, 'count': 0}
+                print(f"    Size {size}×{size} complete: {stats_by_size[size]['batches']} batches")
 
-                        wandb.log({
-                            f"train/total_loss_size{board_size}": avg_loss,
-                            f"train/policy_loss_size{board_size}": avg_pi_loss,
-                            f"train/value_loss_size{board_size}": avg_v_loss,
-                            "train/training_step": self.total_training_steps,
-                            "train/batches_averaged": accum_count,
-                        }, step=self.total_training_steps)
+            # Periodic memory cleanup
+            if round_num % 10 == 0:
+                gc.collect()
+                if torch.cuda.is_available():
+                    torch.cuda.empty_cache()
 
-                        # Reset accumulators
-                        accum_loss = 0
-                        accum_pi_loss = 0
-                        accum_v_loss = 0
-                        accum_count = 0
+        # Final logging for any remaining accumulated stats
+        if self.use_wandb:
+            for board_size in examples_by_size.keys():
+                if accum_stats[board_size]['count'] > 0:
+                    count = accum_stats[board_size]['count']
+                    wandb.log({
+                        f"train/total_loss_size{board_size}": accum_stats[board_size]['loss'] / count,
+                        f"train/policy_loss_size{board_size}": accum_stats[board_size]['pi_loss'] / count,
+                        f"train/value_loss_size{board_size}": accum_stats[board_size]['v_loss'] / count,
+                        "train/training_step": self.total_training_steps,
+                    }, step=self.total_training_steps)
 
-                    # MEMORY OPTIMIZATION: Clear batch data to free memory
-                    del graph_data, graph_input, target_pis, target_vs, out_pi, out_v, total_loss_batch
-                    if batch_idx % 10 == 0:  # Periodic cleanup
-                        gc.collect()
-                        if torch.cuda.is_available():
-                            torch.cuda.empty_cache()
-
-                # Print epoch summary
-                if num_batches > 0:
-                    avg_loss = total_loss / num_batches
-                    avg_pi_loss = total_pi_loss / num_batches
-                    avg_v_loss = total_v_loss / num_batches
-                    print(f"      Epoch complete - Avg loss: {avg_loss:.4f} (Policy: {avg_pi_loss:.4f}, Value: {avg_v_loss:.4f})")
-                    print(f"      Training steps: {self.total_training_steps:,} total")
+        # Print summary
+        print(f"\n  Training complete: {total_batches} batches, {self.total_training_steps:,} total steps")
+        for size in sorted(stats_by_size.keys()):
+            s = stats_by_size[size]
+            if s['batches'] > 0:
+                avg_loss = s['loss'] / s['batches']
+                avg_pi = s['pi_loss'] / s['batches']
+                avg_v = s['v_loss'] / s['batches']
+                print(f"    {size}×{size}: {s['batches']} batches, avg loss: {avg_loss:.4f} (pi: {avg_pi:.4f}, v: {avg_v:.4f})")
 
         # Sync weights from GPU to CPU network
         self.mcts_network.shared_network.load_state_dict(
