@@ -1,0 +1,82 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Abalone - Play Against AlphaZero</title>
+    <link rel="stylesheet" href="style.css">
+</head>
+<body>
+    <div class="container">
+        <header>
+            <h1>Abalone</h1>
+            <p class="subtitle">Play against an AlphaZero-trained AI</p>
+        </header>
+
+        <div class="game-area">
+            <div class="board-container">
+                <canvas id="board" width="600" height="600"></canvas>
+            </div>
+
+            <div class="controls">
+                <div class="info-panel">
+                    <div class="score">
+                        <div class="player black">
+                            <span class="marble-icon black-marble"></span>
+                            <span class="label">You (Black)</span>
+                            <span id="black-count" class="count">14</span>
+                        </div>
+                        <div class="player white">
+                            <span class="marble-icon white-marble"></span>
+                            <span class="label">AI (White)</span>
+                            <span id="white-count" class="count">14</span>
+                        </div>
+                    </div>
+                    <div id="status" class="status">Loading...</div>
+                    <div id="thinking" class="thinking hidden">
+                        <div class="spinner"></div>
+                        <span>AI is thinking...</span>
+                    </div>
+                </div>
+
+                <div class="direction-pad">
+                    <div class="direction-row">
+                        <button class="dir-btn" data-dir="2" title="Up-Left">&#8598;</button>
+                        <button class="dir-btn" data-dir="1" title="Up-Right">&#8599;</button>
+                    </div>
+                    <div class="direction-row">
+                        <button class="dir-btn" data-dir="3" title="Left">&#8592;</button>
+                        <div class="dir-center"></div>
+                        <button class="dir-btn" data-dir="0" title="Right">&#8594;</button>
+                    </div>
+                    <div class="direction-row">
+                        <button class="dir-btn" data-dir="4" title="Down-Left">&#8601;</button>
+                        <button class="dir-btn" data-dir="5" title="Down-Right">&#8600;</button>
+                    </div>
+                </div>
+
+                <div class="action-buttons">
+                    <button id="new-game" class="btn btn-primary">New Game</button>
+                    <button id="clear-selection" class="btn btn-secondary">Clear Selection</button>
+                </div>
+
+                <div class="instructions">
+                    <h3>How to Play</h3>
+                    <ol>
+                        <li>Click your marbles (black) to select 1-3 in a line</li>
+                        <li>Click a direction arrow to move</li>
+                        <li>Push opponent marbles off the edge to win!</li>
+                    </ol>
+                    <p><strong>Win condition:</strong> Push 6 opponent marbles off the board.</p>
+                </div>
+            </div>
+        </div>
+
+        <footer>
+            <p>Powered by AlphaZero + MCTS | <a href="https://github.com/antoinev17/Abalone-RL" target="_blank">GitHub</a></p>
+        </footer>
+    </div>
+
+    <script src="game.js"></script>
+</body>
+</html>

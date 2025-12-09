@@ -1,0 +1,16 @@
+# Core ML dependencies
+torch==2.1.0+cpu
+torchvision==0.16.0+cpu
+torch-geometric==2.4.0
+
+# Web framework
+fastapi==0.104.1
+uvicorn[standard]==0.24.0
+pydantic==2.5.2
+
+# Scientific computing
+numpy>=1.24.0
+numba>=0.58.0
+
+# Gymnasium for environment
+gymnasium>=0.29.0

@@ -433,44 +433,47 @@ class AlphaZeroTrainer:
                 # Check if we got any examples
                 if len(episode_examples_all) == 0:
                     print(f"  WARNING: No examples collected (all games were draws)")
-                    print(f"  Skipping this iteration - will reuse previous iteration data")
-                    # Don't add to trainExamplesHistory - continue training on previous data
-                    continue
+                    print(f"  Training will continue using history from previous iterations")
+                    # Don't add to trainExamplesHistory, but continue with training
+                    skip_history_update = True
+                else:
+                    skip_history_update = False
+                    iteration_lengths.append(len(episode_examples_all) // self.args.get('numEps', 100))
 
-                iteration_lengths.append(len(episode_examples_all) // self.args.get('numEps', 100))
-
-                # Data augmentation with symmetries
+                # Data augmentation with symmetries (only if we have new examples)
                 # MEMORY OPTIMIZATION: Store lightweight state arrays instead of full board objects
                 # Handle both 3-tuple (old) and 4-tuple (new with board_size) formats
-                print(f"  Applying symmetries to {len(episode_examples_all)} examples...")
+                if not skip_history_update:
+                    print(f"  Applying symmetries to {len(episode_examples_all)} examples...")
 
-                # Cache game instances by board size to avoid recreating
-                game_cache = {self.board_size: self.game}
+                    # Cache game instances by board size to avoid recreating
+                    game_cache = {self.board_size: self.game}
 
-                for idx, example in enumerate(episode_examples_all):
-                    if idx > 0 and idx % 100 == 0:
-                        print(f"    Processed {idx}/{len(episode_examples_all)} examples...")
+                    for idx, example in enumerate(episode_examples_all):
+                        if idx > 0 and idx % 100 == 0:
+                            print(f"    Processed {idx}/{len(episode_examples_all)} examples...")
 
-                    if len(example) == 4:
-                        board, pi, v, board_size = example
-                    else:
-                        board, pi, v = example
-                        board_size = self.board_size  # Backward compatibility
+                        if len(example) == 4:
+                            board, pi, v, board_size = example
+                        else:
+                            board, pi, v = example
+                            board_size = self.board_size  # Backward compatibility
 
-                    # Get game instance for this board size (cached)
-                    if board_size not in game_cache:
-                        game_cache[board_size] = AbaloneGame(board_size=board_size)
-                    size_game = game_cache[board_size]
+                        # Get game instance for this board size (cached)
+                        if board_size not in game_cache:
+                            game_cache[board_size] = AbaloneGame(board_size=board_size)
+                        size_game = game_cache[board_size]
 
-                    for sym_board, sym_pi in size_game.getSymmetries(board, pi):
-                        # Convert board to lightweight numpy array
-                        state_array = sym_board.get_state(fast_mode=True)
-                        iterationTrainExamples.append((state_array, sym_pi, v, board_size))
+                        for sym_board, sym_pi in size_game.getSymmetries(board, pi):
+                            # Convert board to lightweight numpy array
+                            state_array = sym_board.get_state(fast_mode=True)
+                            iterationTrainExamples.append((state_array, sym_pi, v, board_size))
 
-                print(f"  Data augmentation complete ({len(iterationTrainExamples)} examples with symmetries)")
+                    print(f"  Data augmentation complete ({len(iterationTrainExamples)} examples with symmetries)")
 
             else:
                 # Sequential self-play
+                skip_history_update = False  # Sequential mode always has examples
                 for eps in range(self.args.get('numEps', 100)):
                     # Reset MCTS tree for new episode
                     self.mcts = MCTS(self.game, self.mcts_network.shared_network, self.args)
@@ -522,8 +525,9 @@ class AlphaZeroTrainer:
                     if iteration_outcomes['draws'] > total_episodes * 0.5:
                         print(f"  WARNING: >50% draws - consider increasing maxMoves!")
 
-            # Add to training history
-            self.trainExamplesHistory.append(iterationTrainExamples)
+            # Add to training history (only if we have new examples)
+            if not skip_history_update:
+                self.trainExamplesHistory.append(iterationTrainExamples)
 
             # Keep only recent history
             if len(self.trainExamplesHistory) > self.args.get('numItersForTrainExamplesHistory', 20):
