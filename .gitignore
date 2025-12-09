@@ -51,3 +51,6 @@ logs/
 .DS_Store
 .DS_Store
 checkpoints_alphazero/interrupted.pth.tar
+
+# Add reference models
+!reference_models/*.*
