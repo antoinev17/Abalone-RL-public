@@ -80,17 +80,17 @@ def self_play_worker(worker_id, model_state_dict, args, num_episodes, result_que
         )
 
         # Load shared weights
-        print(f"Worker {worker_id}: Loading model weights...")
+        # print(f"Worker {worker_id}: Loading model weights...")
         policy_net.shared_network.load_state_dict(model_state_dict)
         policy_net.eval()
 
-        print(f"Worker {worker_id}: Initializing game and MCTS...")
+        #print(f"Worker {worker_id}: Initializing game and MCTS...")
         game = AbaloneGame(board_size=board_size)
         mcts = MCTS(game, policy_net.shared_network, args)
 
         all_examples = []
         outcomes = {'p1_wins': 0, 'p2_wins': 0, 'draws': 0, 'resignations': 0}
-        print(f"Worker {worker_id}: Ready to start self-play")
+        #print(f"Worker {worker_id}: Ready to start self-play")
     except Exception as e:
         print(f"Worker {worker_id}: Failed during setup: {e}")
         traceback.print_exc()
@@ -531,8 +531,6 @@ def parallel_multi_size_self_play(network, base_args, episodes_per_size, num_wor
         workers = size_worker_counts[board_size]
         total_eps = sum(eps for _, eps in workers)
         print(f"  {board_size}×{board_size}: {len(workers)} workers, {total_eps} episodes")
-        for wid, eps in workers:
-            print(f"    Worker {wid}: {eps} episodes")
 
     # Create result queue
     mp.set_start_method('spawn', force=True)
