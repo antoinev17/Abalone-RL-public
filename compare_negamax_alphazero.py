@@ -14,18 +14,18 @@ Usage:
     python compare_negamax_alphazero.py [board_size] [checkpoint_path] [num_games] [mcts_sims] [negamax_depth]
 
 Examples:
-    python compare_negamax_alphazero.py 5 checkpoints_alphazero/best.pth.tar 5 200 2
-    python compare_negamax_alphazero.py 5 checkpoints_alphazero/best.pth.tar 5 200 3
+    python compare_negamax_alphazero.py 9 checkpoints_alphazero/best.pth.tar 5 250 2
+    python compare_negamax_alphazero.py 9 checkpoints_alphazero/best.pth.tar 20 250 3
 """
 import sys
 sys.path.insert(0, 'src')
 
 import torch
 import numpy as np
-from models.scalable_alphazero_gnn import create_scalable_alphazero_networks
-from mcts.abalone_game import AbaloneGame
-from mcts.mcts import MCTS
-from agents.negamax_agent import NegaMaxAgent
+from src.models.scalable_alphazero_gnn import create_scalable_alphazero_networks
+from src.mcts.abalone_game import AbaloneGame
+from src.mcts.mcts import MCTS
+from src.agents.negamax_agent import NegaMaxAgent
 
 # Parse command line arguments
 board_size = int(sys.argv[1]) if len(sys.argv) > 1 else 9
@@ -57,8 +57,8 @@ checkpoint = torch.load(checkpoint_path, map_location='cpu', weights_only=False)
 
 # Read network architecture from checkpoint args (with defaults for older checkpoints)
 checkpoint_args = checkpoint.get('args', {})
-hidden_dim = checkpoint_args.get('hidden_dim', 256)
-num_layers = checkpoint_args.get('num_layers', 3)
+hidden_dim = checkpoint_args.get('hidden_dim', 512)
+num_layers = checkpoint_args.get('num_layers', 5)
 dropout = checkpoint_args.get('dropout', 0.1)
 mlp_layers = checkpoint_args.get('mlp_layers', 1)
 
@@ -86,27 +86,37 @@ game = AbaloneGame(board_size=board_size)
 args = {
     'numMCTSSims': mcts_sims,
     'cpuct': 1.0,
-    'maxDepth': 500,
-    'dirichlet_epsilon': 0.0,
-    'dirichlet_alpha': 0.3,
+    'maxDepth': 50,
+    'dirichlet_epsilon': 0.25,
+    'dirichlet_alpha': 0.3
 }
 
 alphazero_mcts = MCTS(game, policy_net.shared_network, args)
 
-# NegaMax agent with optimized weights from Simulated Annealing
-negamax_agent = NegaMaxAgent(
+# NegaMax agents with optimized weights from Simulated Annealing
+# Create separate agents for each player (don't reassign player attribute!)
+negamax_p1 = NegaMaxAgent(
+    player=1,
+    board_size=board_size,
+    search_depth=negamax_depth,
+    material_weight=100.0,
+    center_proximity_weight=0.878,
+    cohesion_weight=0.143
+)
+negamax_p2 = NegaMaxAgent(
     player=2,
     board_size=board_size,
     search_depth=negamax_depth,
     material_weight=100.0,
-    center_proximity_weight=-0.878,
+    center_proximity_weight=0.878,
     cohesion_weight=0.143
 )
 
 print("Configuration:")
 print(f"  Board size: {board_size}")
 print(f"  AlphaZero MCTS simulations: {args['numMCTSSims']}")
-print(f"  NegaMax agent: {negamax_agent}")
+print(f"  NegaMax Player 1: {negamax_p1}")
+print(f"  NegaMax Player 2: {negamax_p2}")
 print()
 
 # Play games
@@ -117,24 +127,20 @@ for game_idx in range(num_games):
     print(f"GAME {game_idx + 1}/{num_games}")
     print(f"{'='*70}")
 
-    # Alternate who starts
-    if game_idx % 2 == 0:
-        print("AlphaZero plays as Black (Player 1)")
-        print("NegaMax plays as White (Player 2)")
-        alphazero_player = 1
-        negamax_player = 2
-    else:
-        print("NegaMax plays as Black (Player 1)")
-        print("AlphaZero plays as White (Player 2)")
-        alphazero_player = 2
-        negamax_player = 1
+    # AlphaZero always plays as Black (Player 1), NegaMax as White (Player 2)
+    # This matches the training setup
+    print("AlphaZero plays as Black (Player 1)")
+    print("NegaMax plays as White (Player 2)")
+    alphazero_player = 1
+    negamax_player = 2
 
-    # Reset
-    board = game.getInitBoard()
-    current_player = 1
+    # Reset with randomized starting player (matches training evaluation)
+    board, current_player = game.getInitBoardAndPlayer()
     move_count = 0
     max_moves = 200
 
+    starting_agent = "AlphaZero" if current_player == alphazero_player else "NegaMax"
+    print(f"Starting player: Player {current_player} ({starting_agent} moves first)")
     print()
     print(board)
     print()
@@ -156,9 +162,8 @@ for game_idx in range(num_games):
             agent_name = "AlphaZero"
             nodes = 0
         else:
-            # NegaMax's turn
-            negamax_agent.player = current_player
-            negamax_agent.opponent = 3 - current_player
+            # NegaMax's turn - select correct agent (don't reassign player!)
+            negamax_agent = negamax_p1 if current_player == 1 else negamax_p2
             action = negamax_agent.select_action(board)
             agent_name = "NegaMax"
             nodes = negamax_agent.nodes_evaluated
@@ -187,12 +192,12 @@ for game_idx in range(num_games):
                 print(f"Move {move_count}: {agent_name} eliminated {eliminated} marble(s)! ({nodes} nodes evaluated)")
             else:
                 print(f"Move {move_count}: {agent_name} eliminated {eliminated} marble(s)!")
-        elif move_count % 50 == 0:
+        elif move_count % 25 == 0:
             if nodes > 0:
                 print(f"Move {move_count}: Black={black_after}, White={white_after} ({agent_name} evaluated {nodes} nodes)")
             else:
                 print(f"Move {move_count}: Black={black_after}, White={white_after}")
-
+            print(board)
         # Check if game ended
         r = game.getGameEnded(board, current_player)
 

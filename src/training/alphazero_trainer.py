@@ -1231,6 +1231,7 @@ class AlphaZeroTrainer:
             'train_examples_history': self.trainExamplesHistory,
             'current_iteration': self.current_iteration,
             'total_training_steps': self.total_training_steps,
+            'args': self.args,  # Save training args for reproducibility
         }
 
         # Save scheduler state if using scheduler

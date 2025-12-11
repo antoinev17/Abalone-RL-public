@@ -205,10 +205,10 @@ class AbaloneGame:
         threshold = size_to_threshold[self.size]
 
         # Check win conditions
-        if black_count < threshold:
+        if black_count <= threshold:
             # Black lost
             return -1.0 if player == 1 else 1.0
-        elif white_count < threshold:
+        elif white_count <= threshold:
             # White lost
             return 1.0 if player == 1 else -1.0
 

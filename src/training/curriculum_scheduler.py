@@ -74,7 +74,7 @@ class CurriculumScheduler:
                 result[small] = int(total_episodes * 0.5)
                 result[medium] = total_episodes - result[small]
                 result[large] = 0
-            elif iteration < 40:
+            elif iteration < 50:
                 # Phase 2: Add large boards
                 result[medium] = int(total_episodes * 0.5)
                 result[large] = total_episodes - result[small] - result[medium]
