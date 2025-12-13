@@ -10,7 +10,7 @@ import torch.multiprocessing as mp
 import numpy as np
 from pathlib import Path
 
-def self_play_worker(worker_id, model_state_dict, args, num_episodes, result_queue):
+def self_play_worker(worker_id, model_state_dict, args, num_episodes, result_queue, timeout_counter=None):
     """
     Worker function for parallel self-play.
 
@@ -20,6 +20,9 @@ def self_play_worker(worker_id, model_state_dict, args, num_episodes, result_que
         args: MCTS and training arguments
         num_episodes: Number of episodes this worker should play
         result_queue: Queue to send results back
+        timeout_counter: Shared counter for early termination (optional)
+            When provided, workers increment this on timeout and check it
+            periodically. If counter >= threshold, workers terminate early.
     """
     import sys
     import traceback
@@ -111,6 +114,9 @@ def self_play_worker(worker_id, model_state_dict, args, num_episodes, result_que
         resignation_enabled = args.get('resignation_enabled', False)
         resignation_threshold = args.get('resignation_threshold', -0.99)
 
+        # Early termination threshold - stop all workers after N timeouts
+        early_termination_threshold = args.get('early_termination_threshold', 2)
+
         import gc
         for ep_idx in range(num_episodes):
             # Reset MCTS tree for new episode
@@ -132,6 +138,17 @@ def self_play_worker(worker_id, model_state_dict, args, num_episodes, result_que
 
             while episode_step < max_moves:
                 episode_step += 1
+
+                # Check for early termination (every 20 moves)
+                if timeout_counter is not None and episode_step % 20 == 0:
+                    with timeout_counter.get_lock():
+                        if timeout_counter.value >= early_termination_threshold:
+                            # Other workers have timed out, terminate early
+                            outcomes['draws'] += 1
+                            print(f"Worker {worker_id}: Episode {ep_idx+1} EARLY TERMINATION "
+                                  f"({timeout_counter.value} timeouts reached, move {episode_step})")
+                            # Treat as draw - don't add examples from incomplete game
+                            break
 
                 # Reduce print frequency to avoid I/O contention
                 if episode_step % 100 == 0:
@@ -239,6 +256,14 @@ def self_play_worker(worker_id, model_state_dict, args, num_episodes, result_que
             else:
                 # Max moves reached - timeout (draw)
                 outcomes['draws'] += 1
+
+                # Increment shared timeout counter for early termination
+                if timeout_counter is not None:
+                    with timeout_counter.get_lock():
+                        timeout_counter.value += 1
+                        print(f"Worker {worker_id}: Episode {ep_idx+1}/{num_episodes} timeout ({episode_step} moves) "
+                              f"[timeout_count={timeout_counter.value}]")
+
                 skip_draws = args.get('skip_draws', False)
                 if skip_draws:
                     print(f"Worker {worker_id}: Episode {ep_idx+1}/{num_episodes} timeout ({episode_step} moves) - SKIPPING")
@@ -246,7 +271,8 @@ def self_play_worker(worker_id, model_state_dict, args, num_episodes, result_que
                 else:
                     result = [(x[0], x[2], 0, board_size) for x in trainExamples]
                     all_examples.extend(result)
-                    print(f"Worker {worker_id}: Episode {ep_idx+1}/{num_episodes} timeout ({episode_step} moves)")
+                    if timeout_counter is None:  # Only print if not already printed above
+                        print(f"Worker {worker_id}: Episode {ep_idx+1}/{num_episodes} timeout ({episode_step} moves)")
 
     except Exception as e:
         print(f"Worker {worker_id}: Error during self-play: {e}")
@@ -330,6 +356,17 @@ def parallel_self_play(network, args, num_episodes, num_workers=4):
     mp.set_start_method('spawn', force=True)
     result_queue = mp.Queue()
 
+    # Create shared timeout counter for early termination
+    # Only use when each worker has exactly 1 episode (workers >= episodes)
+    use_early_termination = (active_workers >= num_episodes)
+    timeout_counter = None
+    if use_early_termination:
+        timeout_counter = mp.Value('i', 0)  # Shared integer counter
+        early_threshold = args.get('early_termination_threshold', 2)
+        print(f"\n  Early termination ENABLED: will stop after {early_threshold} timeouts")
+    else:
+        print(f"\n  Early termination disabled (workers < episodes)")
+
     # Create worker processes (only for workers with episodes)
     print(f"\nStarting {active_workers} workers...")
     start_time = time.time()
@@ -337,11 +374,11 @@ def parallel_self_play(network, args, num_episodes, num_workers=4):
     for worker_id, worker_episodes in worker_distribution:
         p = mp.Process(
             target=self_play_worker,
-            args=(worker_id, model_state_dict, args, worker_episodes, result_queue)
+            args=(worker_id, model_state_dict, args, worker_episodes, result_queue, timeout_counter)
         )
         p.start()
         processes.append(p)
-        print(f"  Worker {worker_id} started (PID: {p.pid})")
+        #print(f"  Worker {worker_id} started (PID: {p.pid})")
 
     # Collect results with progress tracking
     print(f"\nCollecting results...")
@@ -536,6 +573,17 @@ def parallel_multi_size_self_play(network, base_args, episodes_per_size, num_wor
     mp.set_start_method('spawn', force=True)
     result_queue = mp.Queue()
 
+    # Create shared timeout counter for early termination
+    # Only use when each worker has exactly 1 episode (workers >= total episodes)
+    use_early_termination = (active_workers >= total_episodes)
+    timeout_counter = None
+    if use_early_termination:
+        timeout_counter = mp.Value('i', 0)  # Shared integer counter
+        early_threshold = base_args.get('early_termination_threshold', 2)
+        print(f"\n  Early termination ENABLED: will stop after {early_threshold} timeouts")
+    else:
+        print(f"\n  Early termination disabled (workers < episodes)")
+
     # Launch ALL workers at once (across all sizes)
     print(f"\nLaunching {active_workers} workers across all sizes...")
     start_time = time.time()
@@ -548,7 +596,7 @@ def parallel_multi_size_self_play(network, base_args, episodes_per_size, num_wor
 
         p = mp.Process(
             target=self_play_worker,
-            args=(worker_id, model_state_dict, size_args, worker_episodes, result_queue)
+            args=(worker_id, model_state_dict, size_args, worker_episodes, result_queue, timeout_counter)
         )
         p.start()
         processes.append(p)

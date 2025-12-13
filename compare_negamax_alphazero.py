@@ -57,7 +57,7 @@ checkpoint = torch.load(checkpoint_path, map_location='cpu', weights_only=False)
 
 # Read network architecture from checkpoint args (with defaults for older checkpoints)
 checkpoint_args = checkpoint.get('args', {})
-hidden_dim = checkpoint_args.get('hidden_dim', 512)
+hidden_dim = checkpoint_args.get('hidden_dim', 256)
 num_layers = checkpoint_args.get('num_layers', 5)
 dropout = checkpoint_args.get('dropout', 0.1)
 mlp_layers = checkpoint_args.get('mlp_layers', 1)

@@ -65,8 +65,8 @@ class CurriculumScheduler:
                 result[large] = total_episodes - result[small]
             else:
                 # Equal distribution
-                result[small] = total_episodes // 2
-                result[large] = total_episodes - result[small]
+                result[small] = 0
+                result[large] = total_episodes
         elif len(self.board_sizes) >= 3:
             small, medium, large = self.board_sizes[0], self.board_sizes[1], self.board_sizes[-1]
             if iteration < 25:

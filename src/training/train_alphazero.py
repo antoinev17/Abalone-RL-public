@@ -84,6 +84,7 @@ def train_alphazero(
     draw_penalty=0.0,
     resignation_enabled=False,
     resignation_threshold=-0.85,
+    early_termination_threshold=2,
     # Multi-size training
     board_sizes=None,
     curriculum='progressive',
@@ -267,6 +268,7 @@ def train_alphazero(
         'draw_penalty': draw_penalty,
         'resignation_enabled': resignation_enabled,
         'resignation_threshold': resignation_threshold,
+        'early_termination_threshold': early_termination_threshold,
 
         # Multi-size training
         'curriculum': curriculum,
@@ -416,6 +418,8 @@ if __name__ == "__main__":
                        help='Enable resignation when value prediction is very negative')
     parser.add_argument('--resignation_threshold', type=float, default=-0.99,
                        help='Resign if value prediction < threshold (default: -0.85)')
+    parser.add_argument('--early_termination_threshold', type=int, default=2,
+                       help='Stop all workers after N timeouts when workers >= episodes (default: 2)')
 
     # Multi-size training
     parser.add_argument('--board_sizes', type=int, nargs='+', default=None,
@@ -528,6 +532,7 @@ if __name__ == "__main__":
         draw_penalty=args.draw_penalty,
         resignation_enabled=args.resignation_enabled,
         resignation_threshold=args.resignation_threshold,
+        early_termination_threshold=args.early_termination_threshold,
         board_sizes=args.board_sizes,
         curriculum=args.curriculum,
         num_workers=args.workers,
