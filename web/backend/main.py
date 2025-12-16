@@ -42,6 +42,7 @@ class MoveRequest(BaseModel):
     board_state: List[int] = Field(..., description="Board state as flat array (61 elements)")
     current_player: int = Field(..., ge=1, le=2, description="Current player (1=black, 2=white)")
     temperature: float = Field(default=0.0, ge=0.0, description="MCTS temperature")
+    num_sims: int = Field(default=50, ge=1, le=1000, description="Number of MCTS simulations")
 
 
 class MoveResponse(BaseModel):
@@ -175,6 +176,7 @@ async def get_ai_move(request: MoveRequest):
             board_state=request.board_state,
             current_player=request.current_player,
             temperature=request.temperature,
+            num_sims=request.num_sims,
         )
         compute_time = (time.time() - start_time) * 1000
 

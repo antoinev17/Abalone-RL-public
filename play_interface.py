@@ -276,7 +276,7 @@ class AbaloneGUI:
                 'cpuct': 1.0,
                 'dirichlet_epsilon': 0.0,  # No exploration noise during play
                 'dirichlet_alpha': 0.3,
-                'maxDepth': 500,
+                'maxDepth': 50,
                 'board_size': board_size,
             }
 
@@ -671,7 +671,7 @@ class AbaloneGUI:
 
         # Convert axial coordinates to pixel coordinates
         def axial_to_pixel(x, y):
-            y = -y  # Flip vertically
+            y = -y  # Flip diagonally
             pixel_x = offset_x + cell_size * (x + y/2) * 1.732
             pixel_y = offset_y + cell_size * y * 1.5
             return pixel_x, pixel_y

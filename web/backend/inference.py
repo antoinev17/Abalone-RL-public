@@ -70,30 +70,43 @@ class AbaloneInference:
         print(f"Loading model from {checkpoint_path}...")
 
         # Load checkpoint
-        checkpoint = torch.load(checkpoint_path, map_location=self.device)
+        checkpoint = torch.load(checkpoint_path, map_location=self.device, weights_only=False)
 
-        # Extract model config from checkpoint or use defaults
-        model_config = checkpoint.get('model_config', {
-            'hidden_dim': 256,
-            'num_layers': 3,
-            'mlp_layers': 2,
-        })
+        # Extract model config from checkpoint args (or fall back to model_config for compatibility)
+        checkpoint_args = checkpoint.get('args', checkpoint.get('model_config', {}))
 
-        # Create model
+        hidden_dim = checkpoint_args.get('hidden_dim', 256)
+        # Note: checkpoint uses 'num_layers' but model uses 'num_gin_layers'
+        num_gin_layers = checkpoint_args.get('num_layers', checkpoint_args.get('num_gin_layers', 3))
+        mlp_layers = checkpoint_args.get('mlp_layers', 1)
+        dropout = checkpoint_args.get('dropout', 0.1)
+
+        print(f"  Architecture from checkpoint:")
+        print(f"    hidden_dim={hidden_dim}, num_gin_layers={num_gin_layers}, mlp_layers={mlp_layers}, dropout={dropout}")
+
+        # Create model with architecture matching checkpoint
         model = ScalableAlphaZeroGNN(
-            hidden_dim=model_config.get('hidden_dim', 256),
-            num_layers=model_config.get('num_layers', 3),
-            mlp_layers=model_config.get('mlp_layers', 2),
+            hidden_dim=hidden_dim,
+            num_gin_layers=num_gin_layers,
+            mlp_layers=mlp_layers,
+            dropout=dropout,
         )
 
         # Load weights
         if 'shared_network_state_dict' in checkpoint:
-            model.load_state_dict(checkpoint['shared_network_state_dict'])
+            state_dict = checkpoint['shared_network_state_dict']
         elif 'state_dict' in checkpoint:
-            model.load_state_dict(checkpoint['state_dict'])
+            state_dict = checkpoint['state_dict']
         else:
             # Try loading directly (might be just the state dict)
-            model.load_state_dict(checkpoint)
+            state_dict = checkpoint
+
+        # Strip 'backbone.' prefix if present (from wrapper class)
+        if any(k.startswith('backbone.') for k in state_dict.keys()):
+            state_dict = {k.replace('backbone.', ''): v for k, v in state_dict.items()}
+            print("  Stripped 'backbone.' prefix from state dict keys")
+
+        model.load_state_dict(state_dict)
 
         model.to(self.device)
         model.eval()
@@ -105,7 +118,7 @@ class AbaloneInference:
         return model
 
     def get_ai_move(self, board_state: np.ndarray, current_player: int,
-                    temperature: float = 0.0) -> dict:
+                    temperature: float = 0.0, num_sims: int = None) -> dict:
         """
         Get AI's move for the given board state.
 
@@ -114,6 +127,7 @@ class AbaloneInference:
                         Values: 0=empty, 1=black, 2=white
             current_player: Current player (1=black, 2=white)
             temperature: MCTS temperature (0=deterministic, >0=exploration)
+            num_sims: Number of MCTS simulations (overrides default if provided)
 
         Returns:
             dict with:
@@ -131,8 +145,14 @@ class AbaloneInference:
         # Get canonical form (always from current player's perspective)
         canonical_board = self.game.getCanonicalForm(board, current_player)
 
+        # Create MCTS args with custom num_sims if provided
+        mcts_args = self.mcts_args.copy()
+        if num_sims is not None:
+            mcts_args['numMCTSSims'] = num_sims
+            print(f"Using custom num_sims: {num_sims}")
+
         # Create fresh MCTS tree for this search
-        mcts = MCTS(self.game, self.model, self.mcts_args)
+        mcts = MCTS(self.game, self.model, mcts_args)
 
         # Get action probabilities
         with torch.no_grad():

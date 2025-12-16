@@ -450,8 +450,6 @@ class AlphaZeroTrainer:
                     game_cache = {self.board_size: self.game}
 
                     for idx, example in enumerate(episode_examples_all):
-                        if idx > 0 and idx % 100 == 0:
-                            print(f"    Processed {idx}/{len(episode_examples_all)} examples...")
 
                         if len(example) == 4:
                             board, pi, v, board_size = example

@@ -2,9 +2,9 @@
 <html lang="en">
 <head>
     <meta charset="UTF-8">
-    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
     <title>Abalone - Play Against AlphaZero</title>
-    <link rel="stylesheet" href="style.css">
+    <link rel="stylesheet" href="style.css?v=3">
 </head>
 <body>
     <div class="container">
@@ -53,6 +53,15 @@
                         <button class="dir-btn" data-dir="4" title="Down-Left">&#8601;</button>
                         <button class="dir-btn" data-dir="5" title="Down-Right">&#8600;</button>
                     </div>
+                </div>
+
+                <div class="difficulty-selector">
+                    <label for="difficulty">AI Strength:</label>
+                    <select id="difficulty">
+                        <option value="10">Easy (10 sim)</option>
+                        <option value="50" selected>Normal (50 sims)</option>
+                        <option value="250">Expert (250 sims)</option>
+                    </select>
                 </div>
 
                 <div class="action-buttons">

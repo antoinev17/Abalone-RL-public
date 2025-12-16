@@ -42,7 +42,7 @@ Update `Dockerfile` to use the stripped version if available.
 ```bash
 # Build Docker image
 cd /path/to/Abalone-RL
-docker build -t abalone-api -f web/backend/Dockerfile .
+sudo docker build -t abalone-api -f web/backend/Dockerfile .
 
 # Run locally
 docker run -p 8080:8080 abalone-api

@@ -5,6 +5,7 @@ This approach shares the model weights across processes using shared memory,
 avoiding the need to copy the entire model to each worker.
 """
 
+import queue
 import torch
 import torch.multiprocessing as mp
 import numpy as np
@@ -920,9 +921,19 @@ def parallel_negamax_eval(model_state_dict, args, num_games=20, negamax_depth=3,
     workers_done = 0
     total_workers = len(processes)
 
+    # Calculate timeout based on expected game length
+    # With high MCTS sims and max moves, games can take a long time
+    mcts_sims = args.get('numMCTSSims', 100)
+    max_moves = args.get('maxMoves', 200)
+    # Estimate: ~0.5s per MCTS sim * max_moves * games_per_worker
+    games_per_worker_max = (num_games + num_workers - 1) // num_workers
+    estimated_time_per_game = (mcts_sims * 0.01 + 1) * max_moves  # rough estimate
+    timeout_per_worker = max(1800, int(estimated_time_per_game * games_per_worker_max * 2))  # at least 30 min
+    print(f"  Worker timeout: {timeout_per_worker}s ({timeout_per_worker/60:.1f} min)")
+
     while workers_done < total_workers:
         try:
-            worker_result = result_queue.get(timeout=600)  # 10 min timeout per worker
+            worker_result = result_queue.get(timeout=timeout_per_worker)
             workers_done += 1
 
             if worker_result.get('error'):
@@ -939,8 +950,14 @@ def parallel_negamax_eval(model_state_dict, args, num_games=20, negamax_depth=3,
                 else:
                     results['errors'] += 1
 
+            print(f"  Worker {worker_result['worker_id']} done: {len(worker_result['results'])} games")
+
+        except queue.Empty:
+            print(f"  Timeout waiting for workers ({workers_done}/{total_workers} done)")
+            print(f"  Remaining workers may have crashed or are still running")
+            break
         except Exception as e:
-            print(f"  Error collecting results: {e}")
+            print(f"  Error collecting results: {type(e).__name__}: {e}")
             break
 
     # Wait for all processes to finish

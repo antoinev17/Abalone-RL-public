@@ -44,14 +44,18 @@ header h1 {
 
 .board-container {
     background: #2a2a4a;
-    border-radius: 20px;
-    padding: 20px;
+    border-radius: 12px;
+    padding: 8px;
     box-shadow: 0 10px 40px rgba(0, 0, 0, 0.4);
 }
 
 #board {
     display: block;
     cursor: pointer;
+    touch-action: none;  /* Prevent browser touch gestures on canvas */
+    -webkit-touch-callout: none;  /* Disable iOS callout */
+    -webkit-user-select: none;  /* Disable text selection */
+    user-select: none;
 }
 
 .controls {
@@ -199,6 +203,35 @@ header h1 {
     height: 50px;
 }
 
+.difficulty-selector {
+    background: #2a2a4a;
+    border-radius: 10px;
+    padding: 12px 15px;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 10px;
+}
+
+.difficulty-selector label {
+    color: #aaa;
+    font-size: 0.9rem;
+}
+
+.difficulty-selector select {
+    background: #3a3a5a;
+    color: #fff;
+    border: none;
+    border-radius: 6px;
+    padding: 8px 12px;
+    font-size: 0.9rem;
+    cursor: pointer;
+}
+
+.difficulty-selector select:focus {
+    outline: 2px solid #4CAF50;
+}
+
 .action-buttons {
     display: flex;
     gap: 10px;
@@ -264,20 +297,264 @@ footer a {
     color: #888;
 }
 
-/* Responsive */
-@media (max-width: 900px) {
+/* Responsive - Tablet and Mobile (portrait) */
+@media (max-width: 1400px) and (max-aspect-ratio: 1/1) {
+    .container {
+        padding: 10px;
+        padding-bottom: 180px;  /* Space for fixed direction pad */
+    }
+
+    header {
+        margin-bottom: 10px;
+    }
+
+    header h1 {
+        font-size: 1.8rem;
+    }
+
+    .subtitle {
+        font-size: 0.9rem;
+    }
+
     .game-area {
         flex-direction: column;
         align-items: center;
+        gap: 10px;
     }
 
     .controls {
         width: 100%;
-        max-width: 400px;
+        max-width: 100%;
+        gap: 10px;
+    }
+
+    .board-container {
+        width: 100%;
+        max-width: min(100vw - 20px, 500px);
+        padding: 5px;
     }
 
     #board {
         width: 100%;
         height: auto;
+        aspect-ratio: 1;
+    }
+
+    .info-panel {
+        padding: 10px;
+    }
+
+    .score {
+        margin-bottom: 8px;
+    }
+
+    .instructions {
+        display: none;  /* Hide on mobile to save space */
+    }
+
+    footer {
+        display: none;  /* Hide on mobile */
+    }
+
+    /* Fixed direction pad at bottom */
+    .direction-pad {
+        position: fixed;
+        bottom: 0;
+        left: 0;
+        right: 0;
+        border-radius: 15px 15px 0 0;
+        padding: 10px 20px 15px;
+        z-index: 100;
+        box-shadow: 0 -5px 20px rgba(0, 0, 0, 0.4);
+    }
+
+    .dir-btn {
+        width: 55px;
+        height: 55px;
+        font-size: 1.8rem;
+    }
+
+    .dir-center {
+        width: 55px;
+        height: 55px;
+    }
+
+    .action-buttons {
+        flex-direction: row;
+    }
+
+    .btn {
+        padding: 10px 15px;
+        font-size: 0.9rem;
+    }
+
+    .difficulty-selector {
+        padding: 8px 12px;
+    }
+
+    .difficulty-selector label {
+        font-size: 0.8rem;
+    }
+
+    .difficulty-selector select {
+        padding: 6px 10px;
+        font-size: 0.85rem;
+    }
+}
+
+/* Tablet/mobile landscape mode */
+/* iPad Pro 12.9" is 1366 CSS pixels wide, so we use 1400px threshold */
+@media (max-width: 1400px) and (min-aspect-ratio: 1/1) {
+    .container {
+        padding: 10px !important;
+        padding-bottom: 10px !important;
+        padding-right: 180px !important;
+        height: 100vh;
+        overflow: hidden;
+    }
+
+    header {
+        margin-bottom: 5px !important;
+    }
+
+    header h1 {
+        font-size: 1.5rem !important;
+    }
+
+    .subtitle {
+        display: none !important;
+    }
+
+    .game-area {
+        flex-direction: row !important;
+        flex-wrap: nowrap !important;
+        align-items: flex-start !important;
+        gap: 10px !important;
+        height: calc(100vh - 60px);
+    }
+
+    .board-container {
+        flex-shrink: 0;
+        width: auto !important;
+        max-width: none !important;
+        height: calc(100vh - 80px);
+        padding: 5px !important;
+    }
+
+    #board {
+        width: auto !important;
+        height: 100% !important;
+    }
+
+    .controls {
+        flex: 1;
+        min-width: 120px !important;
+        max-width: 180px !important;
+        gap: 8px !important;
+    }
+
+    .info-panel {
+        padding: 8px !important;
+    }
+
+    .score {
+        flex-direction: column !important;
+        gap: 5px !important;
+        margin-bottom: 5px !important;
+    }
+
+    .player {
+        flex-direction: row !important;
+        justify-content: space-between;
+    }
+
+    .marble-icon {
+        width: 24px !important;
+        height: 24px !important;
+    }
+
+    .count {
+        font-size: 1.2rem !important;
+    }
+
+    .status {
+        padding: 6px !important;
+        font-size: 0.85rem !important;
+    }
+
+    .instructions {
+        display: none !important;
+    }
+
+    footer {
+        display: none !important;
+    }
+
+    /* Direction pad on the right side */
+    .direction-pad {
+        position: fixed !important;
+        bottom: auto !important;
+        top: 50% !important;
+        left: auto !important;
+        right: 0 !important;
+        transform: translateY(-50%) !important;
+        border-radius: 15px 0 0 15px !important;
+        padding: 15px 10px !important;
+        width: auto !important;
+        box-shadow: -5px 0 20px rgba(0, 0, 0, 0.4) !important;
+    }
+
+    .dir-btn {
+        width: 45px !important;
+        height: 45px !important;
+        font-size: 1.4rem !important;
+    }
+
+    .dir-center {
+        width: 45px !important;
+        height: 45px !important;
+    }
+
+    .action-buttons {
+        flex-direction: column !important;
+    }
+
+    .btn {
+        padding: 8px 10px !important;
+        font-size: 0.8rem !important;
+    }
+
+    .difficulty-selector {
+        padding: 6px 10px !important;
+        flex-direction: column !important;
+        gap: 4px !important;
+    }
+
+    .difficulty-selector label {
+        font-size: 0.75rem !important;
+    }
+
+    .difficulty-selector select {
+        width: 100% !important;
+        padding: 5px 8px !important;
+        font-size: 0.8rem !important;
+    }
+}
+
+/* Extra small screens */
+@media (max-width: 400px) {
+    .board-container {
+        padding: 2px;
+    }
+
+    .dir-btn {
+        width: 48px;
+        height: 48px;
+        font-size: 1.5rem;
+    }
+
+    .dir-center {
+        width: 48px;
+        height: 48px;
     }
 }

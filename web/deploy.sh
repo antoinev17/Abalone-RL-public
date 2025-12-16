@@ -20,11 +20,11 @@ echo ""
 
 # Build Docker image
 echo "Building Docker image..."
-docker build -t $IMAGE_NAME -f web/backend/Dockerfile .
+sudo docker build -t $IMAGE_NAME -f web/backend/Dockerfile .
 
 # Push to Google Container Registry
 echo "Pushing image to GCR..."
-docker push $IMAGE_NAME
+sudo docker push $IMAGE_NAME
 
 # Deploy to Cloud Run
 echo "Deploying to Cloud Run..."

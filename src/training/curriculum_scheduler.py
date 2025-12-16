@@ -108,11 +108,11 @@ class CurriculumScheduler:
         # Define weights (smaller = more games since faster)
         weights = {}
         if 5 in self.board_sizes:
-            weights[5] = 0.5
+            weights[5] = 0.2
         if 7 in self.board_sizes:
-            weights[7] = 0.3
+            weights[7] = 0.4
         if 9 in self.board_sizes:
-            weights[9] = 0.2
+            weights[9] = 0.4
 
         # Normalize weights
         total_weight = sum(weights.get(size, 1.0/len(self.board_sizes)) for size in self.board_sizes)
