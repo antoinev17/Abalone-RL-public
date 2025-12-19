@@ -56,7 +56,7 @@ class AbaloneInference:
             'numMCTSSims': mcts_sims,
             'cpuct': 1.0,
             'dirichlet_epsilon': 0.0,  # No noise during inference
-            'dirichlet_alpha': 0.3,
+            'dirichlet_alpha': 0.25,
             'maxDepth': 100,
         }
 

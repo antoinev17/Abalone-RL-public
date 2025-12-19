@@ -56,7 +56,7 @@ RUN echo "# Minimal init for inference" > /app/src/models/__init__.py
 
 # Copy checkpoint (should be stripped version ~20MB)
 # Note: In production, you might want to download from GCS instead
-COPY /reference_models/alphazero_size579_20251212_213502_checkpoint_50.pth.tar /app/checkpoint.pth.tar
+COPY /reference_models/abalone-training-48-2_checkpoint_230_stripped.pth.tar /app/checkpoint.pth.tar
 
 # Set environment variables for inference
 ENV CHECKPOINT_PATH=/app/checkpoint.pth.tar

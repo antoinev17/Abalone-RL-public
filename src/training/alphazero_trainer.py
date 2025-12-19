@@ -1067,6 +1067,7 @@ class AlphaZeroTrainer:
             # Build args dict for workers
             eval_args = self.args.copy()
             eval_args['board_size'] = board_size
+            eval_args['dirichlet_epsilon'] = 0.0  # No noise during evaluation
 
             return parallel_negamax_eval(
                 cpu_state_dict,

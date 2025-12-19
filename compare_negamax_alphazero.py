@@ -87,8 +87,8 @@ args = {
     'numMCTSSims': mcts_sims,
     'cpuct': 1.0,
     'maxDepth': 50,
-    'dirichlet_epsilon': 0.25,
-    'dirichlet_alpha': 0.3
+    'dirichlet_epsilon': 0.0,  # No noise during evaluation
+    'dirichlet_alpha': 0.25
 }
 
 alphazero_mcts = MCTS(game, policy_net.shared_network, args)
@@ -127,17 +127,17 @@ for game_idx in range(num_games):
     print(f"GAME {game_idx + 1}/{num_games}")
     print(f"{'='*70}")
 
-    # AlphaZero always plays as Black (Player 1), NegaMax as White (Player 2)
-    # This matches the training setup
-    print("AlphaZero plays as Black (Player 1)")
-    print("NegaMax plays as White (Player 2)")
-    alphazero_player = 1
-    negamax_player = 2
+    # Alternate which player AlphaZero is (matches training evaluation)
+    alphazero_player = 1 if game_idx % 2 == 0 else 2
+    negamax_player = 2 if alphazero_player == 1 else 1
+
+    print(f"AlphaZero plays as Player {alphazero_player} ({'Black' if alphazero_player == 1 else 'White'})")
+    print(f"NegaMax plays as Player {negamax_player} ({'Black' if negamax_player == 1 else 'White'})")
 
     # Reset with randomized starting player (matches training evaluation)
     board, current_player = game.getInitBoardAndPlayer()
     move_count = 0
-    max_moves = 200
+    max_moves = 500  # Match training evaluation (was 200)
 
     starting_agent = "AlphaZero" if current_player == alphazero_player else "NegaMax"
     print(f"Starting player: Player {current_player} ({starting_agent} moves first)")
