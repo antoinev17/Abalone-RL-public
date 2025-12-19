@@ -506,7 +506,7 @@ def parallel_multi_size_self_play(network, base_args, episodes_per_size, num_wor
 
     if num_workers < total_episodes:
         # Fixed allocation: prioritize smaller boards which are faster
-        fixed_allocation = {5: 1, 7: 2}  # 1 worker for board 5, 2 for board 7
+        fixed_allocation = {5: 1, 7: 3}  # 1 worker for board 5, 3 for board 7
         remaining_workers = num_workers
 
         for board_size in sorted(episodes_per_size.keys()):
