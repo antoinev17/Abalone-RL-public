@@ -498,62 +498,95 @@ def parallel_multi_size_self_play(network, base_args, episodes_per_size, num_wor
     for key in model_state_dict:
         model_state_dict[key] = model_state_dict[key].share_memory_()
 
-    # Distribute workers proportionally across sizes based on episode count
-    # Each size gets workers proportional to its episode count
+    # Distribute workers across sizes
+    # When workers < total_episodes: prioritize smaller boards (faster)
+    # Fixed allocation: 1 worker for size 5, 2 for size 7, rest for size 9
     worker_assignments = []  # List of (worker_id, board_size, num_episodes)
     worker_id = 0
 
-    for board_size in sorted(episodes_per_size.keys()):
-        num_eps = episodes_per_size[board_size]
-        if num_eps == 0:
-            continue
+    if num_workers < total_episodes:
+        # Fixed allocation: prioritize smaller boards which are faster
+        fixed_allocation = {5: 1, 7: 2}  # 1 worker for board 5, 2 for board 7
+        remaining_workers = num_workers
 
-        # Calculate workers for this size (proportional to episodes)
-        size_worker_fraction = num_eps / total_episodes
-        size_workers = max(1, int(num_workers * size_worker_fraction))
+        for board_size in sorted(episodes_per_size.keys()):
+            num_eps = episodes_per_size.get(board_size, 0)
+            if num_eps == 0:
+                continue
 
-        # Distribute episodes among workers for this size
-        episodes_per_worker = num_eps // size_workers
-        extra_episodes = num_eps % size_workers
+            if board_size in fixed_allocation:
+                # Use fixed allocation for smaller boards
+                size_workers = min(fixed_allocation[board_size], remaining_workers, num_eps)
+            else:
+                # Board 9 (or other larger sizes) gets all remaining workers
+                size_workers = max(1, remaining_workers) if remaining_workers > 0 else 0
 
-        for i in range(size_workers):
-            worker_episodes = episodes_per_worker + (1 if i < extra_episodes else 0)
-            if worker_episodes > 0:
-                worker_assignments.append((worker_id, board_size, worker_episodes))
+            if size_workers == 0:
+                continue
+
+            remaining_workers -= size_workers
+
+            # Distribute episodes among workers for this size
+            episodes_per_worker = num_eps // size_workers
+            extra_episodes = num_eps % size_workers
+
+            for i in range(size_workers):
+                worker_episodes = episodes_per_worker + (1 if i < extra_episodes else 0)
+                if worker_episodes > 0:
+                    worker_assignments.append((worker_id, board_size, worker_episodes))
+                    worker_id += 1
+    else:
+        # Proportional distribution when workers >= episodes
+        for board_size in sorted(episodes_per_size.keys()):
+            num_eps = episodes_per_size[board_size]
+            if num_eps == 0:
+                continue
+
+            # Calculate workers for this size (proportional to episodes)
+            size_worker_fraction = num_eps / total_episodes
+            size_workers = max(1, int(num_workers * size_worker_fraction))
+
+            # Distribute episodes among workers for this size
+            episodes_per_worker = num_eps // size_workers
+            extra_episodes = num_eps % size_workers
+
+            for i in range(size_workers):
+                worker_episodes = episodes_per_worker + (1 if i < extra_episodes else 0)
+                if worker_episodes > 0:
+                    worker_assignments.append((worker_id, board_size, worker_episodes))
+                    worker_id += 1
+
+        # If we have unused workers, distribute them to sizes with most episodes
+        while worker_id < num_workers:
+            # Find size with most episodes per worker
+            size_loads = {}  # board_size -> episodes per worker
+            for board_size in episodes_per_size.keys():
+                size_workers_count = sum(1 for _, bs, _ in worker_assignments if bs == board_size)
+                if size_workers_count > 0:
+                    size_episodes = sum(eps for _, bs, eps in worker_assignments if bs == board_size)
+                    size_loads[board_size] = size_episodes / size_workers_count
+
+            if not size_loads:
+                break
+
+            # Add worker to most loaded size
+            max_load_size = max(size_loads.keys(), key=lambda s: size_loads[s])
+
+            # Take one episode from existing workers of this size and give to new worker
+            stolen_episodes = 0
+            for i, (wid, bs, eps) in enumerate(worker_assignments):
+                if bs == max_load_size and eps > 1:
+                    worker_assignments[i] = (wid, bs, eps - 1)
+                    stolen_episodes += 1
+                    if stolen_episodes >= 1:
+                        break
+
+            if stolen_episodes > 0:
+                worker_assignments.append((worker_id, max_load_size, stolen_episodes))
                 worker_id += 1
-
-    # If we have unused workers, distribute them to sizes with most episodes
-    while worker_id < num_workers:
-        # Find size with most episodes per worker
-        size_loads = {}  # board_size -> episodes per worker
-        for board_size in episodes_per_size.keys():
-            size_workers_count = sum(1 for _, bs, _ in worker_assignments if bs == board_size)
-            if size_workers_count > 0:
-                size_episodes = sum(eps for _, bs, eps in worker_assignments if bs == board_size)
-                size_loads[board_size] = size_episodes / size_workers_count
-
-        if not size_loads:
-            break
-
-        # Add worker to most loaded size
-        max_load_size = max(size_loads.keys(), key=lambda s: size_loads[s])
-
-        # Take one episode from existing workers of this size and give to new worker
-        # Find workers for this size and take 1 episode from each until we have enough
-        stolen_episodes = 0
-        for i, (wid, bs, eps) in enumerate(worker_assignments):
-            if bs == max_load_size and eps > 1:
-                worker_assignments[i] = (wid, bs, eps - 1)
-                stolen_episodes += 1
-                if stolen_episodes >= 1:
-                    break
-
-        if stolen_episodes > 0:
-            worker_assignments.append((worker_id, max_load_size, stolen_episodes))
-            worker_id += 1
-        else:
-            # Can't redistribute further
-            break
+            else:
+                # Can't redistribute further
+                break
 
     active_workers = len(worker_assignments)
 
