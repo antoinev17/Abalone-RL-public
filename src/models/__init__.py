@@ -1,7 +1,3 @@
-# Comment out or remove the problematic import
-# from .neural_net import AbaloneNet
+from .scalable_alphazero_gnn import ScalableAlphaZeroGNN, create_scalable_alphazero_networks
 
-# Import what's actually available instead
-from .neural_net import PolicyNetwork, ValueNetwork
-
-__all__ = ['PolicyNetwork', 'ValueNetwork']
+__all__ = ['ScalableAlphaZeroGNN', 'create_scalable_alphazero_networks']

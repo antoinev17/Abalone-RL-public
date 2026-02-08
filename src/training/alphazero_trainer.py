@@ -21,6 +21,10 @@ import gc
 from src.mcts.mcts import MCTS
 from src.mcts.abalone_game import AbaloneGame
 from src.agents.negamax_agent import NegaMaxAgent
+from src.models.scalable_alphazero_gnn import create_scalable_alphazero_networks
+from src.training.curriculum_scheduler import CurriculumScheduler
+from src.environment.board import AbaloneBoard
+
 
 try:
     import wandb
@@ -80,7 +84,6 @@ class AlphaZeroTrainer:
         # Multi-size training support
         self.board_sizes = board_sizes or [self.board_size]
         if len(self.board_sizes) > 1:
-            from src.training.curriculum_scheduler import CurriculumScheduler
             self.curriculum = CurriculumScheduler(
                 self.board_sizes,
                 args.get('curriculum', 'progressive')
@@ -112,7 +115,7 @@ class AlphaZeroTrainer:
             print(f"Board size: {self.board_size} ({self.num_positions} positions, {self.action_dim} actions)")
             print(f"Training device: {training_device}, MCTS device: CPU")
 
-        from src.models.scalable_alphazero_gnn import create_scalable_alphazero_networks
+        
         self.mcts_network, _ = create_scalable_alphazero_networks(
             state_dim=(9, self.num_positions),
             action_dim=self.action_dim,
@@ -190,7 +193,6 @@ class AlphaZeroTrainer:
         Returns:
             Action in real board space
         """
-        from src.environment.board import AbaloneBoard
 
         # Use the canonical method from AbaloneBoard
         radius = {5: 2, 7: 3, 9: 4}[self.board_size]
